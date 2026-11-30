@@ -28,9 +28,6 @@ var (
 	protocolHTTPS     = []byte("https")
 	protocolSeparator = []byte("://")
 
-	headerXForwardedProto = []byte(http.HeaderXForwardedProto)
-	headerXForwardedHost  = []byte(http.HeaderXForwardedHost)
-
 	nilArgsValuer formKeyValuer = &nilArgs{}
 	nilRequestID                = ulid.ULID{}
 )
@@ -351,9 +348,10 @@ func (c *Context) Method() http.Method {
 // If the request comes from trusted proxy it will use X-Forwarded-Proto header.
 func (c *Context) IsTLS() bool {
 	if c.IsTrustedProxy() {
-		if bytes.Equal(c.Request().Header.PeekBytes(headerXForwardedProto), protocolHTTPS) {
+		proto := c.forwardedValue(http.HeaderXForwardedProto)
+		if bytes.EqualFold(proto, protocolHTTPS) {
 			return true
-		} else if bytes.Equal(c.Request().Header.PeekBytes(headerXForwardedProto), protocolHTTP) {
+		} else if bytes.EqualFold(proto, protocolHTTP) {
 			return false
 		}
 	}
@@ -413,7 +411,7 @@ func (c *Context) Host() string {
 
 	// Use proxy set header
 	if c.IsTrustedProxy() {
-		if host := c.context.Request.Header.PeekBytes(headerXForwardedHost); len(host) > 0 {
+		if host := c.forwardedValue(http.HeaderXForwardedHost); len(host) > 0 {
 			return utils.B2S(host)
 		}
 	}
@@ -421,9 +419,132 @@ func (c *Context) Host() string {
 	return utils.B2S(c.context.Host())
 }
 
-// BasePath returns the base path.
+// forwardedSkip returns how many leading header values come from untrusted proxies.
+func (c *Context) forwardedSkip(values [][]byte) int {
+	limit := c.RouterOptions().Proxy.ForwardLimit
+	n := 0
+
+	for _, value := range values {
+		for elem := range bytes.SplitSeq(value, []byte{','}) {
+			if len(bytes.TrimSpace(elem)) > 0 {
+				n++
+			}
+		}
+	}
+
+	return max(n-limit, 0)
+}
+
+// forwardedValue returns the trusted value of the name request header.
+func (c *Context) forwardedValue(name string) []byte {
+	if c.RouterOptions().Proxy.ForwardLimit <= 0 {
+		return nil
+	}
+
+	values := c.context.Request.Header.PeekAll(name)
+	skip := c.forwardedSkip(values)
+
+	for _, value := range values {
+		for elem := range bytes.SplitSeq(value, []byte{','}) {
+			elem = bytes.TrimSpace(elem)
+			if len(elem) == 0 {
+				continue
+			}
+
+			if skip == 0 {
+				return elem
+			}
+
+			skip--
+		}
+	}
+
+	return nil
+}
+
+// ForwardedPrefix returns the path prefix.
+func (c *Context) ForwardedPrefix() string {
+	var buf [64]byte
+
+	return string(c.appendForwardedPrefix(buf[:0]))
+}
+
+// appendForwardedPrefix appends ForwardedPrefix to dst.
+func (c *Context) appendForwardedPrefix(dst []byte) []byte {
+	if !c.IsTrustedProxy() || c.RouterOptions().Proxy.ForwardLimit <= 0 {
+		return dst
+	}
+
+	values := c.context.Request.Header.PeekAll(http.HeaderXForwardedPrefix)
+	if len(values) == 0 {
+		return dst
+	}
+
+	start := len(dst)
+	skip := c.forwardedSkip(values)
+
+	for _, value := range values {
+		for elem := range bytes.SplitSeq(value, []byte{','}) {
+			elem = bytes.TrimSpace(elem)
+			if len(elem) == 0 {
+				continue
+			}
+
+			if skip > 0 {
+				skip--
+
+				continue
+			}
+
+			elem = bytes.TrimRight(elem, "/")
+			if len(elem) == 0 {
+				continue
+			}
+
+			if elem[0] != '/' {
+				return dst[:start]
+			}
+
+			for seg := range bytes.SplitSeq(elem[1:], []byte{'/'}) {
+				dots := 0
+				other := false
+
+				for _, ch := range seg {
+					switch {
+					case ch == '.':
+						dots++
+					case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+						other = true
+					case ch == '-', ch == '_', ch == '~', ch == '!', ch == '$', ch == '&', ch == '\'', ch == '(', ch == ')', ch == '*', ch == '+', ch == '=', ch == ':', ch == '@':
+						other = true
+					default:
+						return dst[:start]
+					}
+				}
+
+				// Rejects empty and dot segments.
+				if !other && dots <= 2 {
+					return dst[:start]
+				}
+			}
+
+			dst = append(dst, elem...)
+		}
+	}
+
+	return dst
+}
+
+// BasePath returns the public base path.
 func (c *Context) BasePath() string {
-	return c.mux.BasePath()
+	var buf [128]byte
+
+	b := c.appendForwardedPrefix(buf[:0])
+	if len(b) == 0 {
+		return c.mux.BasePath()
+	}
+
+	return string(append(b, c.mux.BasePath()...))
 }
 
 // BaseURL returns the base URL for the request.
@@ -439,7 +560,8 @@ func (c *Context) BaseURL() string {
 
 	_, _ = url.Write(protocolSeparator)
 	_, _ = url.WriteString(c.Host())
-	_, _ = url.WriteString(c.BasePath())
+	url.B = c.appendForwardedPrefix(url.B)
+	_, _ = url.WriteString(c.mux.BasePath())
 
 	return url.String()
 }

@@ -44,7 +44,9 @@ Opinionated GoLang web framework for microservices based on FastHTTP.
 
 * `REVERSE_PROXY_TRUSTED_IPS` - Semicolon-separated list of trusted proxy IP addresses or CIDR ranges (defaults to `127.0.0.1`).
 * `REVERSE_PROXY_TRUSTED_HEADERS` - Semicolon-separated list of trusted proxy headers (defaults to `X-Real-IP;X-Forwarded-For`).
-* `REVERSE_PROXY_LIMIT` - Maximum number of trusted proxies in chain (defaults to `1`).
+* `REVERSE_PROXY_LIMIT` - Number of trusted proxies in chain whose `X-Forwarded-*` values are used (defaults to `1`, `0` uses none).
+
+Requests from trusted proxies may set `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Prefix`. The prefix is the path the proxy stripped before forwarding, and it is placed before the base path in `BasePath()`, `BaseURL()`, redirects and cookie paths. Like `X-Forwarded-For`, these headers are read from the right: only the values of the `REVERSE_PROXY_LIMIT` proxies nearest to the app count, and a value a client sent through a proxy that appends is ignored. Proto and host take the leftmost of those values; prefixes are joined. `0` trusts none of them, so the connection's own scheme, host and address are used.
 
 #### CORS
 

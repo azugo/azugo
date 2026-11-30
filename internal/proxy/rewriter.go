@@ -12,6 +12,8 @@ var (
 	contentEncodingGzip    = []byte("gzip")
 	contentEncodingDeflate = []byte("deflate")
 	contentEncodingBr      = []byte("br")
+	contentEncodingZstd    = []byte("zstd")
+	contentEncodingIdent   = []byte("identity")
 )
 
 var (
@@ -37,6 +39,8 @@ type BodyRewriter struct {
 
 	BasePath       string
 	RewriteBaseURL bool
+	// MaxBodySize is the largest decoded body that is rewritten; 0 means no limit.
+	MaxBodySize int
 }
 
 // NewBodyRewriter creates a new BodyRewriter.
@@ -54,6 +58,7 @@ func NewBodyRewriter() *BodyRewriter {
 			contentTypeXHTML,
 		},
 		RewriteBaseURL: true,
+		MaxBodySize:    32 * 1024 * 1024, // 32 MiB
 		replaceRules:   make([]*replacePair, 0),
 	}
 }
@@ -69,38 +74,6 @@ func (r *BodyRewriter) AddReplace(from, to []byte) {
 	r.replaceRules = append(r.replaceRules, &replacePair{from, to})
 }
 
-func getDecodedBody(resp *fasthttp.Response) []byte {
-	enc := resp.Header.Peek(http.HeaderContentEncoding)
-	if bytes.Equal(enc, contentEncodingGzip) {
-		b, err := resp.BodyGunzip()
-		if err != nil {
-			return nil
-		}
-
-		return b
-	}
-
-	if bytes.Equal(enc, contentEncodingDeflate) {
-		b, err := resp.BodyInflate()
-		if err != nil {
-			return nil
-		}
-
-		return b
-	}
-
-	if bytes.Equal(enc, contentEncodingBr) {
-		b, err := resp.BodyUnbrotli()
-		if err != nil {
-			return nil
-		}
-
-		return b
-	}
-
-	return resp.Body()
-}
-
 func setEncodedBody(resp *fasthttp.Response, body []byte) {
 	if len(body) == 0 {
 		resp.ResetBody()
@@ -108,35 +81,27 @@ func setEncodedBody(resp *fasthttp.Response, body []byte) {
 		return
 	}
 
-	enc := resp.Header.Peek(http.HeaderContentEncoding)
-	if bytes.Equal(enc, contentEncodingGzip) {
-		w := responseBodyPool.Get()
-		body = fasthttp.AppendGzipBytes(w.B, body)
+	w := responseBodyPool.Get()
+	defer responseBodyPool.Put(w)
+
+	enc := resp.Header.ContentEncoding()
+
+	switch {
+	case bytes.EqualFold(enc, contentEncodingGzip):
+		w.B = fasthttp.AppendGzipBytes(w.B[:0], body)
+	case bytes.EqualFold(enc, contentEncodingDeflate):
+		w.B = fasthttp.AppendDeflateBytes(w.B[:0], body)
+	case bytes.EqualFold(enc, contentEncodingBr):
+		w.B = fasthttp.AppendBrotliBytes(w.B[:0], body)
+	case bytes.EqualFold(enc, contentEncodingZstd):
+		w.B = fasthttp.AppendZstdBytes(w.B[:0], body)
+	default:
 		resp.SetBody(body)
-		responseBodyPool.Put(w)
 
 		return
 	}
 
-	if bytes.Equal(enc, contentEncodingDeflate) {
-		w := responseBodyPool.Get()
-		body = fasthttp.AppendDeflateBytes(w.B, body)
-		resp.SetBody(body)
-		responseBodyPool.Put(w)
-
-		return
-	}
-
-	if bytes.Equal(enc, contentEncodingBr) {
-		w := responseBodyPool.Get()
-		body = fasthttp.AppendBrotliBytes(w.B, body)
-		resp.SetBody(body)
-		responseBodyPool.Put(w)
-
-		return
-	}
-
-	resp.SetBody(body)
+	resp.SetBody(w.B)
 }
 
 func trimScheme(url []byte) []byte {
@@ -163,7 +128,7 @@ func (r *BodyRewriter) RewriteResponse(baseURL, upstream []byte, resp *fasthttp.
 	isRewritable := false
 
 	for _, ctb := range r.contentTypes {
-		if bytes.HasPrefix(ct, ctb) {
+		if len(ct) >= len(ctb) && bytes.EqualFold(ct[:len(ctb)], ctb) {
 			isRewritable = true
 
 			break
@@ -174,7 +139,22 @@ func (r *BodyRewriter) RewriteResponse(baseURL, upstream []byte, resp *fasthttp.
 		return
 	}
 
-	body := getDecodedBody(resp)
+	var body []byte
+
+	if enc := resp.Header.ContentEncoding(); len(enc) == 0 || bytes.EqualFold(enc, contentEncodingIdent) {
+		body = resp.Body()
+		if r.MaxBodySize > 0 && len(body) > r.MaxBodySize {
+			return
+		}
+	} else {
+		var err error
+
+		body, err = resp.BodyUncompressedWithLimit(r.MaxBodySize)
+		if err != nil {
+			return
+		}
+	}
+
 	if len(body) == 0 {
 		return
 	}

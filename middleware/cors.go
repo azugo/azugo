@@ -13,6 +13,10 @@ const userValueCORSPreflight = "__cors_preflight"
 func CORS(opts *azugo.CORSOptions) func(azugo.RequestHandler) azugo.RequestHandler {
 	return func(h azugo.RequestHandler) azugo.RequestHandler {
 		return func(ctx *azugo.Context) {
+			if opts.HasOrigins() {
+				ctx.Header.AddVary(http.HeaderOrigin)
+			}
+
 			origin := ctx.Header.Get(http.HeaderOrigin)
 			if len(origin) == 0 || !opts.ValidOrigin(origin) {
 				if h != nil {

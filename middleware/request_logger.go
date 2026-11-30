@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,12 +46,17 @@ func RequestLogger(next azugo.RequestHandler) azugo.RequestHandler {
 		}
 
 		method := ctx.Method()
-		path := ctx.Path()
+		path := ctx.ForwardedPrefix() + ctx.Path()
 		cleanedPath := path
 
 		basePath := ctx.BasePath()
-		if len(basePath) > 0 && len(basePath) < len(path) && basePath == path[:len(basePath)] {
+		// Strips the base path as the router matches it.
+		if len(basePath) > 0 && len(path) >= len(basePath) && strings.EqualFold(path[:len(basePath)], basePath) &&
+			(len(path) == len(basePath) || path[len(basePath)] == '/') {
 			cleanedPath = path[len(basePath):]
+			if cleanedPath == "" {
+				cleanedPath = "/"
+			}
 		}
 
 		query := ctx.Query.Raw()

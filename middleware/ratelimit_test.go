@@ -8,8 +8,8 @@ import (
 	"azugo.io/azugo"
 	"azugo.io/azugo/config"
 	"azugo.io/azugo/token"
-
 	"azugo.io/azugo/user"
+
 	"azugo.io/core/http"
 	"github.com/go-quicktest/qt"
 	"github.com/valyala/fasthttp"

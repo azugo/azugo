@@ -1,6 +1,7 @@
 package azugo
 
 import (
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
@@ -113,6 +114,107 @@ func TestRequestTLSBaseURL(t *testing.T) {
 		c.WithHeader(http.HeaderXForwardedHost, "test.local"))
 	defer fasthttp.ReleaseResponse(resp)
 	qt.Assert(t, qt.IsNil(err))
+}
+
+func TestRequestForwardedPrefix(t *testing.T) {
+	a := NewTestApp()
+	a.Config().Server.Path = "/app"
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/user", func(ctx *Context) {
+		ctx.Text(ctx.BaseURL())
+	})
+
+	c := a.TestClient()
+
+	for name, tc := range map[string]struct {
+		values []string
+		want   string
+	}{
+		"none":              {nil, "http://test/app"},
+		"single":            {[]string{"/api/v1"}, "http://test/api/v1/app"},
+		"trailing slash":    {[]string{"/api/"}, "http://test/api/app"},
+		"root":              {[]string{"/"}, "http://test/app"},
+		"list":              {[]string{"/portal, /finance"}, "http://test/finance/app"},
+		"repeated":          {[]string{"/portal", "/finance"}, "http://test/finance/app"},
+		"client value":      {[]string{"/../attacker", "/gw"}, "http://test/gw/app"},
+		"encoded":           {[]string{"/caf%C3%A9"}, "http://test/app"},
+		"semicolon":         {[]string{"/a;b"}, "http://test/app"},
+		"triple dot":        {[]string{"/..."}, "http://test/.../app"},
+		"relative":          {[]string{"api"}, "http://test/app"},
+		"protocol relative": {[]string{"//evil.example"}, "http://test/app"},
+		"empty segment":     {[]string{"/a//b"}, "http://test/app"},
+		"dot dot":           {[]string{"/api/../admin"}, "http://test/app"},
+		"encoded dot":       {[]string{"/api/%2e%2E"}, "http://test/app"},
+		"bad escape":        {[]string{"/api%2"}, "http://test/app"},
+		"encoded slash":     {[]string{"/x%2F..%2fother"}, "http://test/app"},
+		"encoded backslash": {[]string{"/x%5c..%5Cother"}, "http://test/app"},
+		"query":             {[]string{"/api?x=1"}, "http://test/app"},
+		"one invalid":       {[]string{"/portal", "/../x"}, "http://test/app"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := make([]TestClientOption, 0, len(tc.values))
+			for _, v := range tc.values {
+				opts = append(opts, c.WithHeader(http.HeaderXForwardedPrefix, v))
+			}
+
+			resp, err := c.Get("/app/user", opts...)
+			defer fasthttp.ReleaseResponse(resp)
+			qt.Assert(t, qt.IsNil(err))
+			qt.Check(t, qt.Equals(string(resp.Body()), tc.want))
+		})
+	}
+}
+
+func TestRequestForwardedHeadersLimit(t *testing.T) {
+	for limit, want := range map[int]string{
+		0: "http://test/app",
+		1: "http://third.example/c/app",
+		2: "https://second.example/b/c/app",
+		5: "https://first.example/a/b/c/app",
+	} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			a := NewTestApp()
+			a.Config().Server.Path = "/app"
+			a.RouterOptions().Proxy.ForwardLimit = limit
+			a.Start(t)
+			defer a.Stop()
+
+			a.Get("/user", func(ctx *Context) {
+				ctx.Text(ctx.BaseURL())
+			})
+
+			c := a.TestClient()
+			resp, err := c.Get("/app/user",
+				c.WithHeader(http.HeaderXForwardedProto, "https, HTTPS"),
+				c.WithHeader(http.HeaderXForwardedProto, "http"),
+				c.WithHeader(http.HeaderXForwardedHost, "first.example, second.example"),
+				c.WithHeader(http.HeaderXForwardedHost, "third.example"),
+				c.WithHeader(http.HeaderXForwardedPrefix, "/a, /b"),
+				c.WithHeader(http.HeaderXForwardedPrefix, "/c"))
+			defer fasthttp.ReleaseResponse(resp)
+			qt.Assert(t, qt.IsNil(err))
+			qt.Check(t, qt.Equals(string(resp.Body()), want))
+		})
+	}
+}
+
+func TestRequestForwardedPrefixUntrustedProxy(t *testing.T) {
+	a := NewTestApp()
+	a.RouterOptions().Proxy.Clear()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/user", func(ctx *Context) {
+		ctx.Text(ctx.BaseURL())
+	})
+
+	c := a.TestClient()
+	resp, err := c.Get("/user", c.WithHeader(http.HeaderXForwardedPrefix, "/api"))
+	defer fasthttp.ReleaseResponse(resp)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(resp.Body()), "http://test"))
 }
 
 func TestRequestCustomHost(t *testing.T) {

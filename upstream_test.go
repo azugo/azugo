@@ -211,3 +211,32 @@ func TestProxyUpstreamFailure(t *testing.T) {
 	a.Handler(&raw)
 	qt.Check(t, qt.Equals(raw.Response.StatusCode(), nethttp.StatusBadGateway))
 }
+
+func TestProxyKeepsHeadersSetBeforeIt(t *testing.T) {
+	upstream := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, _ *nethttp.Request) {
+		w.Header().Set("Vary", "Accept-Encoding")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	qt.Assert(t, qt.IsNil(err))
+
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+	a.Use(func(next RequestHandler) RequestHandler {
+		return func(ctx *Context) {
+			ctx.Header.SetAlways("Access-Control-Allow-Origin", "https://a.example")
+			ctx.Header.AddVary("Origin")
+			next(ctx)
+		}
+	})
+	a.Proxy("/proxy", ProxyUpstream(target))
+
+	resp, err := a.TestClient().Get("/proxy")
+	defer fasthttp.ReleaseResponse(resp)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(resp.Body()), "ok"))
+	qt.Check(t, qt.Equals(string(resp.Header.Peek("Access-Control-Allow-Origin")), "https://a.example"))
+	qt.Check(t, qt.Equals(string(resp.Header.Peek("Vary")), "Accept-Encoding, Origin"))
+}

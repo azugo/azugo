@@ -83,6 +83,20 @@ func TestRealIPMiddleware(t *testing.T) {
 			headerValue: "1.0.0.1, 1.1.1.1",
 			expectedIP:  "<nil>",
 		},
+		{
+			limit:       0,
+			trusted:     []string{http.HeaderXForwardedFor},
+			headerName:  http.HeaderXForwardedFor,
+			headerValue: "1.0.0.1, 1.1.1.1",
+			expectedIP:  "<nil>",
+		},
+		{
+			limit:       0,
+			trusted:     []string{http.HeaderRealIP, http.HeaderXForwardedFor},
+			headerName:  http.HeaderRealIP,
+			headerValue: "1.0.0.1",
+			expectedIP:  "1.0.0.1",
+		},
 	} {
 		t.Run(fmt.Sprintf("%s: %s limit=%d", test.headerName, test.headerValue, test.limit), func(t *testing.T) {
 			a := azugo.NewTestApp()

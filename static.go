@@ -112,7 +112,7 @@ func (h *staticHandler) requestHandler(fpath, path string) RequestHandler {
 
 		useGzip := h.gzip && ctx.Header.AcceptsEncoding("gzip")
 		if h.gzip {
-			ctx.Header.Set(http.HeaderVary, http.HeaderAcceptEncoding)
+			ctx.Header.AddVary(http.HeaderAcceptEncoding)
 		}
 
 		// Modify content on the fly and replace values in content

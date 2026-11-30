@@ -192,3 +192,59 @@ func BenchmarkContextBodyJSON(b *testing.B) {
 		m.Handler(ctx)
 	}
 }
+
+func BenchmarkContextForwardedPrefix(b *testing.B) {
+	for name, values := range map[string][]string{
+		"none":     nil,
+		"single":   {"/api/v1"},
+		"list":     {"/portal, /finance/reports"},
+		"repeated": {"/portal", "/finance"},
+		"invalid":  {"/api/../admin"},
+	} {
+		b.Run(name, func(b *testing.B) {
+			app := NewTestApp()
+			app.RouterOptions().Proxy.TrustAll = true
+
+			ctx := benchRequestCtx("GET", "/test")
+			for _, v := range values {
+				ctx.Request.Header.Add("X-Forwarded-Prefix", v)
+			}
+
+			c := app.acquireCtx(app.defaultMux, "/test", ctx)
+			defer app.releaseCtx(c)
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				_ = c.ForwardedPrefix()
+			}
+		})
+	}
+}
+
+func BenchmarkContextBaseURL(b *testing.B) {
+	for name, prefix := range map[string]string{
+		"no prefix": "",
+		"prefix":    "/api/v1",
+	} {
+		b.Run(name, func(b *testing.B) {
+			app := NewTestApp()
+			app.RouterOptions().Proxy.TrustAll = true
+			app.RouterOptions().BasePath = "/app"
+
+			ctx := benchRequestCtx("GET", "/app/test")
+			if prefix != "" {
+				ctx.Request.Header.Set("X-Forwarded-Prefix", prefix)
+			}
+
+			c := app.acquireCtx(app.defaultMux, "/test", ctx)
+			defer app.releaseCtx(c)
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				_ = c.BaseURL()
+			}
+		})
+	}
+}

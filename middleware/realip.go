@@ -24,6 +24,10 @@ func realIP(ctx *azugo.Context, header string) net.IP {
 }
 
 func forwardedFor(ctx *azugo.Context) net.IP {
+	if ctx.RouterOptions().Proxy.ForwardLimit <= 0 {
+		return nil
+	}
+
 	values := ctx.Request().Header.PeekAll(http.HeaderXForwardedFor)
 
 	var xff []byte

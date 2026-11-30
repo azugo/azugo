@@ -7,9 +7,7 @@ import (
 
 // ProxyOptions configures a reverse proxy upstream.
 type ProxyOptions struct {
-	// ForwardLimit limits the number of entries in the headers that will be processed.
-	// The default value is 1. Set to 0 to disable the limit.
-	// Trusting all entries in the headers is a security risk.
+	// ForwardLimit is the number of trusted proxies whose X-Forwarded-* entries are used.
 	ForwardLimit int
 	// TrustAll option sets to trust all proxies.
 	TrustAll bool

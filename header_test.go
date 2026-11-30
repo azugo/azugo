@@ -154,3 +154,40 @@ func TestHeaderAdd(t *testing.T) {
 
 	qt.Assert(t, qt.ContentEquals(values, []string{"gopher", "test"}), qt.Commentf("wrong response header values"))
 }
+
+func TestHeaderAddVaryMergesAllFields(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/test", func(ctx *Context) {
+		ctx.Header.Set(http.HeaderVary, "Accept-Encoding")
+		ctx.Header.Add(http.HeaderVary, "Accept-Language")
+		ctx.Header.AddVary("accept-language")
+		ctx.Header.AddVary(http.HeaderOrigin)
+		ctx.Text("ok")
+	})
+
+	resp, err := a.TestClient().Get("/test")
+	defer fasthttp.ReleaseResponse(resp)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.DeepEquals(resp.Header.PeekAll(http.HeaderVary), [][]byte{[]byte("Accept-Encoding, Accept-Language, Origin")}))
+}
+
+func TestHeaderAddVaryKeepsAllFieldsOnError(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/test", func(ctx *Context) {
+		ctx.Header.AddVary(http.HeaderOrigin)
+		ctx.Header.Add(http.HeaderVary, "Accept-Language")
+		ctx.Error(BadRequestError{Description: "bad"})
+	})
+
+	resp, err := a.TestClient().Get("/test")
+	defer fasthttp.ReleaseResponse(resp)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(resp.StatusCode(), http.StatusBadRequest))
+	qt.Check(t, qt.Equals(string(resp.Header.Peek(http.HeaderVary)), "Origin, Accept-Language"))
+}

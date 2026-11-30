@@ -1,6 +1,7 @@
 package azugo
 
 import (
+	"bytes"
 	"fmt"
 	"iter"
 	"strings"
@@ -101,6 +102,53 @@ func (h *HeaderCtx) SetAlways(key, value string) {
 	h.ctx.preserveHeader(key)
 }
 
+// AddVary adds name to the Vary response header, keeping it on error responses.
+func (h *HeaderCtx) AddVary(name string) {
+	h.ctx.mergeVary(name)
+	h.ctx.preserveHeader(http.HeaderVary)
+}
+
+// mergeVary adds the comma-separated names to the Vary response header as one field.
+func (c *Context) mergeVary(names string) {
+	hdr := &c.Response().Header
+
+	var vary []byte
+
+	for _, v := range hdr.PeekAll(http.HeaderVary) {
+		if len(vary) > 0 {
+			vary = append(vary, ", "...)
+		}
+
+		vary = append(vary, v...)
+	}
+
+	for name := range strings.SplitSeq(names, ",") {
+		name = strings.TrimSpace(name)
+		listed := name == ""
+
+		for v := range bytes.SplitSeq(vary, []byte{','}) {
+			v = bytes.TrimSpace(v)
+			if string(v) == "*" || strings.EqualFold(string(v), name) {
+				listed = true
+
+				break
+			}
+		}
+
+		if !listed {
+			if len(vary) > 0 {
+				vary = append(vary, ", "...)
+			}
+
+			vary = append(vary, name...)
+		}
+	}
+
+	if len(vary) > 0 {
+		hdr.SetBytesV(http.HeaderVary, vary)
+	}
+}
+
 type headerEntry struct {
 	name  string
 	value []byte
@@ -125,13 +173,26 @@ func (c *Context) preserveHeader(name string) {
 
 func (c *Context) captureAlwaysHeaders() {
 	for i := range c.alwaysHeaders {
-		c.alwaysHeaders[i].value = append(c.alwaysHeaders[i].value[:0], c.Response().Header.Peek(c.alwaysHeaders[i].name)...)
+		c.alwaysHeaders[i].value = c.alwaysHeaders[i].value[:0]
+
+		// Repeated fields are joined into one list.
+		for j, v := range c.Response().Header.PeekAll(c.alwaysHeaders[i].name) {
+			if j > 0 {
+				c.alwaysHeaders[i].value = append(c.alwaysHeaders[i].value, ", "...)
+			}
+
+			c.alwaysHeaders[i].value = append(c.alwaysHeaders[i].value, v...)
+		}
 	}
 }
 
 func (c *Context) applyAlwaysHeaders() {
 	for i := range c.alwaysHeaders {
-		if len(c.alwaysHeaders[i].value) > 0 {
+		switch {
+		case len(c.alwaysHeaders[i].value) == 0:
+		case c.alwaysHeaders[i].name == http.HeaderVary:
+			c.mergeVary(string(c.alwaysHeaders[i].value))
+		default:
 			c.Response().Header.SetBytesV(c.alwaysHeaders[i].name, c.alwaysHeaders[i].value)
 		}
 	}

@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"azugo.io/azugo"
-	"azugo.io/core/http"
 
+	"azugo.io/core/http"
 	"github.com/valyala/fasthttp"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"

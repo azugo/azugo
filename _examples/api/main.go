@@ -7,6 +7,7 @@ import (
 	"azugo.io/azugo/config"
 	"azugo.io/azugo/healthz"
 	"azugo.io/azugo/server"
+
 	"azugo.io/core/cli"
 	"azugo.io/core/http"
 	"github.com/spf13/cobra"

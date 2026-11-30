@@ -73,3 +73,30 @@ func TestRequestLoggerDedupesContextFields(t *testing.T) {
 
 	qt.Check(t, qt.Equals(count, 1))
 }
+
+func TestRequestLoggerStripsBasePathAsRouter(t *testing.T) {
+	a, logs := newObservedApp(t)
+	a.RouterOptions().BasePath = "/app"
+
+	handler := func(ctx *azugo.Context) {
+		ctx.StatusCode(http.StatusOK)
+	}
+	a.Get("/", handler)
+	a.Get("/user", handler)
+
+	c := a.TestClient()
+
+	for path, want := range map[string]string{
+		"/app":      "http://test/gw/app/",
+		"/APP/user": "http://test/gw/app/user",
+		"/app/user": "http://test/gw/app/user",
+	} {
+		resp, err := c.Get(path, c.WithHeader(http.HeaderXForwardedPrefix, "/gw"))
+		qt.Assert(t, qt.IsNil(err))
+		qt.Assert(t, qt.Equals(resp.StatusCode(), http.StatusOK), qt.Commentf("%s", path))
+
+		entries := logs.TakeAll()
+		qt.Assert(t, qt.HasLen(entries, 1), qt.Commentf("%s", path))
+		qt.Check(t, qt.Equals(entries[0].ContextMap()["url.full"], any(want)), qt.Commentf("%s", path))
+	}
+}

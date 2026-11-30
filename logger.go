@@ -1,6 +1,8 @@
 package azugo
 
 import (
+	"strings"
+
 	"go.uber.org/zap"
 )
 
@@ -9,9 +11,14 @@ func (c *Context) baseLoggerFields(fields []zap.Field) []zap.Field {
 	path := c.Path()
 	cleanedPath := path
 
-	basePath := c.BasePath()
-	if len(basePath) > 0 && len(basePath) < len(path) && basePath == path[:len(basePath)] {
+	basePath := c.mux.BasePath()
+	// Strips the base path as the router matches it.
+	if len(basePath) > 0 && len(path) >= len(basePath) && strings.EqualFold(path[:len(basePath)], basePath) &&
+		(len(path) == len(basePath) || path[len(basePath)] == '/') {
 		cleanedPath = path[len(basePath):]
+		if cleanedPath == "" {
+			cleanedPath = "/"
+		}
 	}
 
 	return append(fields,

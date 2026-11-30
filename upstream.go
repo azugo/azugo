@@ -69,6 +69,14 @@ func (o ProxyUpstreamBodyReplaceURL) apply(opts *proxyOptions) {
 	opts.BodyRewriter.RewriteBaseURL = bool(o)
 }
 
+// ProxyUpstreamBodyRewriteLimit is the largest decoded body the proxy rewrites, 32 MiB by default;
+// 0 means no limit.
+type ProxyUpstreamBodyRewriteLimit int
+
+func (o ProxyUpstreamBodyRewriteLimit) apply(opts *proxyOptions) {
+	opts.BodyRewriter.MaxBodySize = int(o)
+}
+
 type proxyUpstreams []*proxyUpstream
 
 func (o proxyUpstreams) apply(opts *proxyOptions) {
@@ -162,7 +170,7 @@ func (p *Proxy) Handler(ctx *Context) {
 
 	path := string(ctx.Request().URI().PathOriginal())
 
-	basePath := ctx.BasePath()
+	basePath := ctx.mux.BasePath()
 	if len(basePath) > 0 && len(path) >= len(basePath) && strings.EqualFold(path[:len(basePath)], basePath) {
 		path = path[len(basePath):]
 		if len(path) == 0 || path[0] != '/' {
@@ -185,7 +193,13 @@ func (p *Proxy) Handler(ctx *Context) {
 
 	proxy.StripHeaders(&req.Header)
 
-	if err := p.client.Do(req, resp); err != nil {
+	ctx.captureAlwaysHeaders()
+
+	err := p.client.Do(req, resp)
+
+	ctx.applyAlwaysHeaders()
+
+	if err != nil {
 		var badRequest BadRequestError
 		if errors.As(err, &badRequest) || errors.Is(err, RequestEntityTooLargeError{}) {
 			ctx.Error(err)

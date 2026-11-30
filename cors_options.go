@@ -76,3 +76,8 @@ func (c *CORSOptions) ValidOrigin(origin string) bool {
 
 	return ok
 }
+
+// HasOrigins returns true if any CORS origin is allowed.
+func (c *CORSOptions) HasOrigins() bool {
+	return c.allowAllOrigins || len(c.allowedOrigins) > 0
+}
