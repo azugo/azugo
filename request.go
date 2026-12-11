@@ -231,7 +231,10 @@ func (a *App) endCtxLifecycle(ctx *Context) {
 		ctx.cancelIdle.Wait()
 	}
 
+	// Done called by the funcs above returned a channel closed for the ended
+	// lifecycle; the next occupant must not close it again
 	ctx.ctxErr = nil
+	ctx.doneCh.Store(nil)
 	ctx.cancelMu.Unlock()
 }
 
