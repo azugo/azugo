@@ -469,8 +469,6 @@ func TestDerivedCancellableContextDoesNotRaceRelease(t *testing.T) {
 	}
 }
 
-// Done called by an AfterFunc while the Context is released gets an already
-// closed channel; reusing the Context must not close that channel again.
 func TestContextDoneDuringReleaseNotClosedTwice(t *testing.T) {
 	app := NewTestApp().App
 
