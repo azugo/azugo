@@ -232,6 +232,7 @@ func (a *App) endCtxLifecycle(ctx *Context) {
 	}
 
 	ctx.ctxErr = nil
+	ctx.doneCh.Store(nil)
 	ctx.cancelMu.Unlock()
 }
 

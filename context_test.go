@@ -468,3 +468,25 @@ func TestDerivedCancellableContextDoesNotRaceRelease(t *testing.T) {
 		fasthttp.ReleaseResponse(resp)
 	}
 }
+
+func TestContextDoneDuringReleaseNotClosedTwice(t *testing.T) {
+	app := NewTestApp().App
+
+	ctx := app.acquireCtx(nil, "/test", nil)
+
+	var late <-chan struct{}
+
+	ctx.AfterFunc(func() { late = ctx.Done() })
+
+	app.endCtxLifecycle(ctx)
+
+	select {
+	case <-late:
+	default:
+		t.Fatal("Done during release returned an open channel")
+	}
+
+	app.endCtxLifecycle(ctx)
+
+	qt.Check(t, qt.IsNil(ctx.Err()))
+}
