@@ -468,3 +468,40 @@ func TestDerivedCancellableContextDoesNotRaceRelease(t *testing.T) {
 		fasthttp.ReleaseResponse(resp)
 	}
 }
+
+// A Done call that comes while the request end runs the AfterFunc callbacks
+// gets an already closed channel. The next occupant of the pooled Context
+// must not close it again.
+func TestContextLateDoneDuringAfterFuncs(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+
+	var late <-chan struct{}
+
+	c.AfterFunc(func() {
+		late = c.Done()
+	})
+
+	app.endCtxLifecycle(c)
+
+	select {
+	case <-late:
+	default:
+		t.Fatal("Done during the request end returned an open channel")
+	}
+
+	// The heal in acquireCtx of the next occupant
+	app.endCtxLifecycle(c)
+
+	qt.Check(t, qt.IsNil(c.Err()))
+
+	select {
+	case <-c.Done():
+		t.Fatal("the next occupant got a closed done channel")
+	default:
+	}
+
+	app.endCtxLifecycle(c)
+}
