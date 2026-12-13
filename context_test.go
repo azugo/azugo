@@ -470,8 +470,7 @@ func TestDerivedCancellableContextDoesNotRaceRelease(t *testing.T) {
 }
 
 // A Done call that comes while the request end runs the AfterFunc callbacks
-// gets an already closed channel. The next occupant of the pooled Context
-// must not close it again.
+// gets an already closed channel and retires the Context.
 func TestContextLateDoneDuringAfterFuncs(t *testing.T) {
 	app := NewTestApp()
 	rc := benchRequestCtx("GET", "/test")
@@ -484,7 +483,7 @@ func TestContextLateDoneDuringAfterFuncs(t *testing.T) {
 		late = c.Done()
 	})
 
-	app.endCtxLifecycle(c)
+	qt.Check(t, qt.IsFalse(app.endCtxLifecycle(c)))
 
 	select {
 	case <-late:
@@ -492,16 +491,104 @@ func TestContextLateDoneDuringAfterFuncs(t *testing.T) {
 		t.Fatal("Done during the request end returned an open channel")
 	}
 
-	// The heal in acquireCtx of the next occupant
-	app.endCtxLifecycle(c)
+	qt.Check(t, qt.ErrorIs(c.Err(), context.Canceled))
+}
 
+type wrappedKey struct{}
+
+// A done channel held past the request end keeps Err non-nil, so the Context
+// is retired instead of reused.
+func TestContextHeldDoneRetiresContext(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+	done := context.WithValue(c, wrappedKey{}, 1).Done()
+
+	qt.Check(t, qt.IsFalse(app.endCtxLifecycle(c)))
+
+	<-done
+
+	qt.Check(t, qt.ErrorIs(c.Err(), context.Canceled))
+}
+
+// A stdlib child of the Context itself does not hold its done channel, so the
+// Context stays reusable.
+func TestContextDirectChildKeepsContextReusable(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+
+	child, cancel := context.WithCancel(c)
+	defer cancel()
+
+	qt.Check(t, qt.IsTrue(app.endCtxLifecycle(c)))
+	qt.Check(t, qt.ErrorIs(child.Err(), context.Canceled))
 	qt.Check(t, qt.IsNil(c.Err()))
+}
+
+// A done channel held alongside a stdlib child still retires the Context.
+func TestContextHeldDoneWithDirectChildRetiresContext(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+	done := c.Done()
+
+	child, cancel := context.WithCancel(c)
+	defer cancel()
+
+	qt.Check(t, qt.IsFalse(app.endCtxLifecycle(c)))
+
+	<-done
+	<-child.Done()
+
+	qt.Check(t, qt.ErrorIs(c.Err(), context.Canceled))
+}
+
+// A child of a wrapper around the Context is watched by a stdlib goroutine
+// that reads Err after the done channel closes; it must not see nil.
+func TestWrappedChildOutlivesRequest(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	ran := make(chan struct{}, 1)
+
+	app.Get("/test", func(ctx *Context) {
+		context.AfterFunc(context.WithValue(ctx, wrappedKey{}, 1), func() { ran <- struct{}{} })
+	})
+
+	resp, err := app.TestClient().Get("/test")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
 
 	select {
-	case <-c.Done():
-		t.Fatal("the next occupant got a closed done channel")
-	default:
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("AfterFunc of the wrapped child did not run at request end")
 	}
+}
 
-	app.endCtxLifecycle(c)
+// A wrapped child stopped in the handler leaves a watcher goroutine that may
+// still see the done channel close.
+func TestWrappedChildStoppedInHandler(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	app.Get("/test", func(ctx *Context) {
+		stop := context.AfterFunc(context.WithValue(ctx, wrappedKey{}, 1), func() {})
+		stop()
+	})
+
+	client := app.TestClient()
+	for range 2000 {
+		resp, err := client.Get("/test")
+		qt.Assert(t, qt.IsNil(err))
+		fasthttp.ReleaseResponse(resp)
+	}
 }

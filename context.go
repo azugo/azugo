@@ -62,7 +62,7 @@ func (c *Context) effectiveContext() context.Context {
 // should be canceled. Deadline returns ok==false when no deadline is
 // set. Successive calls to Deadline return the same results.
 func (c *Context) Deadline() (time.Time, bool) {
-	if c == nil || c.context == nil {
+	if c == nil || c.ended.Load() || c.context == nil {
 		return time.Time{}, false
 	}
 
@@ -77,6 +77,8 @@ func (c *Context) Done() <-chan struct{} {
 	if c == nil {
 		return nil
 	}
+
+	c.doneHeld.Add(1)
 
 	if d := c.doneCh.Load(); d != nil {
 		return *d
@@ -123,6 +125,9 @@ func (c *Context) AfterFunc(f func()) func() bool {
 	c.cancelMu.Lock()
 
 	c.touched.Store(true)
+
+	// The stdlib calls Done twice before AfterFunc and does not keep the channel
+	c.doneHeld.Add(-min(c.doneHeld.Load(), 2))
 
 	if c.ctxErr != nil {
 		c.pendingCancels++
@@ -270,7 +275,7 @@ func (c *Context) markLive() {
 //		return u, ok
 //	}
 func (c *Context) Value(key any) any {
-	if c == nil || c.context == nil {
+	if c == nil || c.ended.Load() || c.context == nil {
 		return nil
 	}
 

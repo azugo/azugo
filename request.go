@@ -32,7 +32,8 @@ var (
 	nilRequestID                = ulid.ULID{}
 )
 
-// Context holds the state and helpers for a single HTTP request.
+// Context holds the state and helpers for a single HTTP request; it and contexts derived from it
+// must not be used after the handler returns, except to wait on Done and read Err.
 type Context struct {
 	noCopy noCopy
 
@@ -57,6 +58,10 @@ type Context struct {
 	gen            uint64
 	pendingCancels int
 	live           bool
+	// doneHeld counts Done calls not followed by an AfterFunc registration
+	doneHeld atomic.Int64
+	// ended marks a finished lifecycle, set before the done channel closes
+	ended atomic.Bool
 	// touched marks that the lifecycle state above is in use
 	touched atomic.Bool
 
@@ -110,6 +115,12 @@ func (a *App) acquireCtx(m *mux, path string, c *fasthttp.RequestCtx) *Context {
 		}
 	}
 
+	// Heal lifecycle state left behind by a late Done or AfterFunc call that
+	// raced the previous release
+	if ctx != nil && ctx.touched.Load() && !a.endCtxLifecycle(ctx) {
+		ctx = nil
+	}
+
 	if ctx == nil {
 		ctx = new(Context)
 		ctx.app = a
@@ -122,12 +133,6 @@ func (a *App) acquireCtx(m *mux, path string, c *fasthttp.RequestCtx) *Context {
 		ctx.Form.ctx = ctx
 		ctx.Form.form = nilArgsValuer
 		ctx.Params.ctx = ctx
-	}
-
-	// Heal lifecycle state left behind by a late Done or AfterFunc call that
-	// raced the previous release
-	if ctx.touched.Load() {
-		a.endCtxLifecycle(ctx)
 	}
 
 	// Set method
@@ -162,17 +167,19 @@ func (a *App) acquireCtx(m *mux, path string, c *fasthttp.RequestCtx) *Context {
 
 func (a *App) releaseCtx(ctx *Context) {
 	// Untouched requests skip the lifecycle entirely, healed by the next acquireCtx
-	if ctx.touched.Load() {
-		a.endCtxLifecycle(ctx)
-	}
+	reusable := !ctx.touched.Load() || a.endCtxLifecycle(ctx)
 
 	ctx.reset()
-	a.ctxPool.Put(ctx)
+
+	if reusable {
+		a.ctxPool.Put(ctx)
+	}
 }
 
-// endCtxLifecycle cancels everything derived from the Context and restarts
-// its lifecycle state for the next occupant.
-func (a *App) endCtxLifecycle(ctx *Context) {
+// endCtxLifecycle cancels everything derived from the Context and restarts its lifecycle state
+// for the next occupant, or reports false when a done channel may still be held, as its holder
+// must keep seeing Err return non-nil.
+func (a *App) endCtxLifecycle(ctx *Context) bool {
 	ctx.cancelMu.Lock()
 
 	// Touches after this point belong to the next occupant or to healing
@@ -187,33 +194,22 @@ func (a *App) endCtxLifecycle(ctx *Context) {
 	funcs := ctx.afterFuncs
 	ctx.afterFuncs = nil
 
+	ctx.ended.Store(true)
+
 	if ctx.ctxErr == nil {
 		if d := ctx.doneCh.Load(); d != nil {
 			close(*d)
 		}
 
-		if funcs != nil {
-			// Canceled children read Err while the funcs below run
-			ctx.ctxErr = context.Canceled
-		}
+		ctx.ctxErr = context.Canceled
 	}
 
-	wait := funcs != nil || ctx.pendingCancels > 0
-	if !wait {
-		ctx.ctxErr = nil
-	}
-
-	ctx.doneCh.Store(nil)
 	ctx.cancelMu.Unlock()
 
 	if live {
 		a.ctxLiveMu.Lock()
 		delete(a.ctxLive, ctx)
 		a.ctxLiveMu.Unlock()
-	}
-
-	if !wait {
-		return
 	}
 
 	for f := range funcs {
@@ -231,9 +227,20 @@ func (a *App) endCtxLifecycle(ctx *Context) {
 		ctx.cancelIdle.Wait()
 	}
 
-	ctx.ctxErr = nil
+	// Cleared before the check, so a racing Done either is counted or takes the locked path
 	ctx.doneCh.Store(nil)
+
+	if ctx.doneHeld.Load() > 0 {
+		ctx.cancelMu.Unlock()
+
+		return false
+	}
+
+	ctx.ctxErr = nil
+	ctx.ended.Store(false)
 	ctx.cancelMu.Unlock()
+
+	return true
 }
 
 // RequestHandler must process incoming requests.
