@@ -1,12 +1,14 @@
 package azugo
 
 import (
-	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"azugo.io/core/http"
 	"azugo.io/core/paginator"
 	"github.com/go-quicktest/qt"
+	"github.com/goccy/go-json"
 	"github.com/valyala/fasthttp"
 )
 
@@ -32,6 +34,51 @@ func TestResponseJSON(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 	qt.Check(t, qt.Equals(string(resp.Header.ContentType()), http.ContentTypeJSON))
 	qt.Check(t, qt.Equals(user.Name, "test"))
+}
+
+// JSON writes the same bytes as json.Marshal, and a pooled body is not shared between responses.
+func TestResponseJSONPooledBody(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	value := func(i int) map[string]any {
+		return map[string]any{"id": i, "html": "<a href=\"x\">&</a>", "text": strings.Repeat(fmt.Sprint(i), i)}
+	}
+
+	a.Get("/json/{id}", func(ctx *Context) {
+		i, _ := ctx.Params.Int("id")
+		ctx.JSON(value(i))
+	})
+
+	c := a.TestClient()
+	for i := range 50 {
+		resp, err := c.Get(fmt.Sprintf("/json/%d", i))
+		qt.Assert(t, qt.IsNil(err))
+
+		want, err := json.Marshal(value(i))
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.Equals(string(resp.Body()), string(want)))
+
+		fasthttp.ReleaseResponse(resp)
+	}
+}
+
+// A value JSON cannot encode is an error and leaves no partial body.
+func TestResponseJSONEncodeError(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/json", func(ctx *Context) {
+		ctx.JSON(map[string]any{"ch": make(chan int)})
+	})
+
+	resp, err := a.TestClient().Get("/json")
+	defer fasthttp.ReleaseResponse(resp)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(resp.StatusCode(), http.StatusInternalServerError))
+	qt.Check(t, qt.IsFalse(strings.Contains(string(resp.Body()), `"ch"`)))
 }
 
 func TestResponseContentType(t *testing.T) {

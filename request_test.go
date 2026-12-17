@@ -412,6 +412,31 @@ func TestRequestAcceptsExplicit(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 }
 
+func TestAcceptQuality(t *testing.T) {
+	for _, test := range []struct {
+		accept   string
+		any      bool
+		accepted bool
+	}{
+		{accept: "application/json", any: true, accepted: true},
+		{accept: "Application/JSON", any: false, accepted: true},
+		{accept: "application/json;q=0", any: true, accepted: false},
+		{accept: "application/json; Q=0.000", any: true, accepted: false},
+		{accept: "application/json;q=0, */*", any: true, accepted: false},
+		{accept: "*/*;q=0, application/json", any: true, accepted: true},
+		{accept: "application/*;q=0, */*", any: true, accepted: false},
+		{accept: "application/*;q=0.5", any: false, accepted: true},
+		{accept: "*/*", any: false, accepted: false},
+		{accept: "*/*;q=0.1", any: true, accepted: true},
+		{accept: "application/json;q=00", any: true, accepted: true},
+		{accept: "text/html, application/xml", any: true, accepted: false},
+	} {
+		t.Run(test.accept, func(t *testing.T) {
+			qt.Check(t, qt.Equals(acceptQuality(test.accept, http.ContentTypeJSON, test.any) > 0, test.accepted))
+		})
+	}
+}
+
 func TestRequestSameAndCrossOrigin(t *testing.T) {
 	a := NewTestApp()
 	a.Start(t)

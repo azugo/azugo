@@ -166,6 +166,8 @@ func BenchmarkContextResponseJSON(b *testing.B) {
 
 	for b.Loop() {
 		m.Handler(ctx)
+		// The server resets the response after writing it
+		ctx.Response.Reset()
 	}
 }
 

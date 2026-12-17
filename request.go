@@ -692,44 +692,7 @@ func (c *Context) Accepts(contentType string) bool {
 		return true
 	}
 
-	ctGroup, _, _ := strings.Cut(contentType, "/")
-	ctGroup += "/*"
-
-	var (
-		part string
-		pos  int
-	)
-
-	for len(h) > 0 && pos != -1 {
-		pos = strings.IndexByte(h, ',')
-		if pos != -1 {
-			part = strings.Trim(h[:pos], " ")
-		} else {
-			part = strings.Trim(h, " ")
-		}
-		// Ignore priority
-		if f := strings.IndexByte(part, ';'); f != -1 {
-			part = strings.TrimRight(part[:f], " ")
-		}
-
-		if part == "*/*" {
-			return true
-		}
-
-		if part == contentType {
-			return true
-		}
-
-		if part == ctGroup {
-			return true
-		}
-
-		if pos != -1 {
-			h = h[pos+1:]
-		}
-	}
-
-	return false
+	return acceptQuality(h, contentType, true) > 0
 }
 
 // AcceptsExplicit checks if provided content type is explicitly acceptable for client.
@@ -739,34 +702,58 @@ func (c *Context) AcceptsExplicit(contentType string) bool {
 		return false
 	}
 
+	return acceptQuality(h, contentType, false) > 0
+}
+
+// acceptQuality returns the q-value of the most specific Accept media range matching contentType,
+// or -1 when none matches; */* counts only when anyType is set.
+func acceptQuality(accept, contentType string, anyType bool) float64 {
 	ctGroup, _, _ := strings.Cut(contentType, "/")
 
-	for len(h) > 0 {
-		var part string
-		if i := strings.IndexByte(h, ','); i >= 0 {
-			part = strings.Trim(h[:i], " ")
-			h = h[i+1:]
-		} else {
-			part = strings.Trim(h, " ")
-			h = ""
+	specificity := 0
+	quality := -1.0
+
+	for part := range strings.SplitSeq(accept, ",") {
+		mediaRange, params, _ := strings.Cut(part, ";")
+		mediaRange = strings.TrimSpace(mediaRange)
+
+		var s int
+
+		switch {
+		case strings.EqualFold(mediaRange, contentType):
+			s = 3
+		case len(mediaRange) == len(ctGroup)+2 && strings.EqualFold(mediaRange[:len(ctGroup)], ctGroup) &&
+			strings.HasSuffix(mediaRange, "/*"):
+			s = 2
+		case anyType && mediaRange == "*/*":
+			s = 1
+		default:
+			continue
 		}
 
-		// Strip priority
-		if i := strings.IndexByte(part, ';'); i >= 0 {
-			part = strings.TrimRight(part[:i], " ")
+		if s <= specificity {
+			continue
 		}
 
-		if part == contentType {
-			return true
-		}
+		specificity = s
+		quality = 1
 
-		// Match "type/*" wildcard
-		if strings.HasPrefix(part, ctGroup) && part[len(ctGroup):] == "/*" {
-			return true
+		for param := range strings.SplitSeq(params, ";") {
+			param = strings.TrimSpace(param)
+			if len(param) < 2 || param[0]|0x20 != 'q' || param[1] != '=' {
+				continue
+			}
+
+			// An invalid weight is ignored, as fasthttp does for Accept-Encoding
+			if q, err := fasthttp.ParseQvalue([]byte(param[2:])); err == nil {
+				quality = q
+			}
+
+			break
 		}
 	}
 
-	return false
+	return quality
 }
 
 // SetMaxBodySize overrides the maximum request body size for the current request.

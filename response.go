@@ -6,6 +6,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 
 	"azugo.io/core/http"
 	"azugo.io/core/paginator"
@@ -96,18 +97,51 @@ func (c *Context) isCurrentOrigin(u *url.URL) bool {
 	return err == nil && strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host)
 }
 
-// JSON serializes the given struct as JSON and sets it as the response body.
+// jsonBodyMaxPooled is the largest JSON body buffer returned to the pool.
+const jsonBodyMaxPooled = 64 << 10
+
+// jsonBody is a pooled JSON response body, released once the response is written.
+type jsonBody struct {
+	buf     []byte
+	enc     *json.Encoder
+	release func()
+}
+
+func (b *jsonBody) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+
+	return len(p), nil
+}
+
+var jsonBodyPool sync.Pool
+
+// JSON serializes the given struct as JSON and sets it as the response body, which is pooled and
+// must not be kept after the response is written.
 func (c *Context) JSON(obj any) {
 	c.Response().Header.SetContentTypeBytes(contentTypeJSON)
 
-	buf, err := json.Marshal(obj)
-	if err != nil {
+	b, ok := jsonBodyPool.Get().(*jsonBody)
+	if !ok {
+		b = &jsonBody{}
+		b.enc = json.NewEncoder(b)
+		b.release = func() {
+			if cap(b.buf) <= jsonBodyMaxPooled {
+				b.buf = b.buf[:0]
+				jsonBodyPool.Put(b)
+			}
+		}
+	}
+
+	if err := b.enc.Encode(obj); err != nil {
+		b.release()
 		c.Error(err)
 
 		return
 	}
 
-	c.Response().SetBodyRaw(buf)
+	// Encode ends the value with a newline
+	c.Response().SetBodyRaw(b.buf[:len(b.buf)-1])
+	c.Response().SetCompletionCallback(b.release)
 }
 
 // Text sets the response body to the given text.
