@@ -120,7 +120,7 @@ func realIPOrForwardedFor(ctx *azugo.Context) net.Addr {
 // RealIP middleware updates request remote IP address based on X-Real-IP and X-Forwarded-For headers.
 func RealIP(next azugo.RequestHandler) azugo.RequestHandler {
 	return func(ctx *azugo.Context) {
-		ctx.Context().SetRemoteAddr(realIPOrForwardedFor(ctx))
+		ctx.SetRemoteAddr(realIPOrForwardedFor(ctx))
 		// Update logger with new source IP field
 		_ = ctx.AddLogFields(zap.String("source.ip", ctx.IP().String()))
 		next(ctx)

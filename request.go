@@ -39,6 +39,8 @@ type Context struct {
 
 	// Base fastHTTP request context
 	context *fasthttp.RequestCtx
+	// peerAddr is the connection's remote address kept by SetRemoteAddr.
+	peerAddr net.Addr
 	// reqCtx is the effective request context installed via SetContext.
 	reqCtx context.Context
 	// reqCtxStop detaches the cancellation bridge installed by SetContext.
@@ -277,6 +279,7 @@ func (c *Context) reset() {
 	c.Flash.reset()
 	c.user = nil
 	c.context = nil
+	c.peerAddr = nil
 	c.reqCtx = nil
 	c.mux = nil
 	c.loggerFields = c.loggerFields[:0]
@@ -334,6 +337,16 @@ func (c *Context) ID() string {
 	}
 
 	return c.requestIDStr
+}
+
+// SetRemoteAddr replaces the request's remote address while IsTrustedProxy keeps judging the
+// connection's peer.
+func (c *Context) SetRemoteAddr(addr net.Addr) {
+	if c.peerAddr == nil {
+		c.peerAddr = c.context.RemoteAddr()
+	}
+
+	c.context.SetRemoteAddr(addr)
 }
 
 // IP returns the client's network IP address.

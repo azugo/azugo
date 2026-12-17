@@ -63,16 +63,23 @@ func (opts *ProxyOptions) Add(ipnet string) {
 	opts.TrustedIPs = append(opts.TrustedIPs, ipaddr)
 }
 
-// IsTrustedProxy checks whether the proxy that request is coming from can be trusted.
+// IsTrustedProxy checks whether the connection's peer is a trusted proxy.
 func (c *Context) IsTrustedProxy() bool {
 	if c.RouterOptions().Proxy.TrustAll {
 		return true
 	}
 
-	ip := c.IP()
-	if ip == nil {
+	addr := c.peerAddr
+	if addr == nil {
+		addr = c.context.RemoteAddr()
+	}
+
+	t, ok := addr.(*net.TCPAddr)
+	if !ok || t.IP == nil {
 		return false
 	}
+
+	ip := t.IP
 
 	for _, tip := range c.RouterOptions().Proxy.TrustedIPs {
 		if tip.Equal(ip) {

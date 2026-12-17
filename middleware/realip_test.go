@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"fmt"
+	"net"
 	"testing"
 
 	"azugo.io/azugo"
@@ -150,4 +151,106 @@ func TestRealIPMiddlewareMultipleHeaderLines(t *testing.T) {
 	)
 	qt.Assert(t, qt.IsNil(err))
 	defer fasthttp.ReleaseResponse(resp)
+}
+
+// A proxy trusted by address stays trusted after RealIP replaces the remote address with the
+// client's, so its forwarded headers are still read.
+func TestRealIPKeepsProxyTrust(t *testing.T) {
+	a := azugo.NewTestApp()
+	a.Start(t)
+	t.Cleanup(a.Stop)
+
+	a.UsePriority(RealIP)
+	a.Use(CrossOriginProtection())
+
+	opts := a.RouterOptions()
+	opts.Proxy.TrustAll = false
+	opts.Proxy.TrustedIPs = []net.IP{net.IPv4(127, 0, 0, 1)}
+	opts.Proxy.TrustedHeaders = []string{http.HeaderRealIP, http.HeaderXForwardedFor}
+	opts.Proxy.ForwardLimit = 1
+
+	var trusted bool
+
+	var tls bool
+
+	var host string
+
+	var ip string
+
+	probe := func(ctx *azugo.Context) {
+		trusted = ctx.IsTrustedProxy()
+		tls = ctx.IsTLS()
+		host = ctx.Host()
+		ip = ctx.IP().String()
+
+		ctx.StatusCode(fasthttp.StatusNoContent)
+	}
+	a.Post("/probe", probe)
+
+	for _, test := range []struct {
+		name    string
+		peer    net.IP
+		trusted bool
+		tls     bool
+		host    string
+		ip      string
+	}{
+		{name: "trusted proxy", peer: net.IPv4(127, 0, 0, 1), trusted: true, tls: true, host: "app.example", ip: "198.51.100.7"},
+		{name: "untrusted peer", peer: net.IPv4(192, 0, 2, 1), host: "edge.internal:8080", ip: "192.0.2.1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := new(fasthttp.RequestCtx)
+			ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+			ctx.Request.SetRequestURI("/probe")
+			ctx.Request.Header.SetHost("edge.internal:8080")
+			ctx.Request.Header.Set(http.HeaderXForwardedProto, "https")
+			ctx.Request.Header.Set(http.HeaderXForwardedHost, "app.example")
+			ctx.Request.Header.Set(http.HeaderXForwardedFor, "198.51.100.7")
+			ctx.Request.Header.Set(http.HeaderSecFetchSite, "same-origin")
+			ctx.SetRemoteAddr(&net.TCPAddr{IP: test.peer})
+
+			a.App.Handler(ctx)
+
+			qt.Assert(t, qt.Equals(ctx.Response.StatusCode(), fasthttp.StatusNoContent))
+			qt.Check(t, qt.Equals(trusted, test.trusted))
+			qt.Check(t, qt.Equals(tls, test.tls))
+			qt.Check(t, qt.Equals(host, test.host))
+			qt.Check(t, qt.Equals(ip, test.ip))
+		})
+	}
+}
+
+// CrossOriginProtection accepts a same-origin write from a browser that sends Origin without
+// Sec-Fetch-Site through a proxy trusted by address.
+func TestRealIPCrossOriginBehindProxy(t *testing.T) {
+	a := azugo.NewTestApp()
+	a.Start(t)
+	t.Cleanup(a.Stop)
+
+	a.UsePriority(RealIP)
+	a.Use(CrossOriginProtection())
+
+	opts := a.RouterOptions()
+	opts.Proxy.TrustAll = false
+	opts.Proxy.TrustedIPs = []net.IP{net.IPv4(127, 0, 0, 1)}
+	opts.Proxy.TrustedHeaders = []string{http.HeaderXForwardedFor}
+	opts.Proxy.ForwardLimit = 1
+
+	a.Post("/probe", func(ctx *azugo.Context) {
+		ctx.StatusCode(fasthttp.StatusNoContent)
+	})
+
+	ctx := new(fasthttp.RequestCtx)
+	ctx.Request.Header.SetMethod(fasthttp.MethodPost)
+	ctx.Request.SetRequestURI("/probe")
+	ctx.Request.Header.SetHost("edge.internal:8080")
+	ctx.Request.Header.Set(http.HeaderXForwardedProto, "https")
+	ctx.Request.Header.Set(http.HeaderXForwardedHost, "app.example")
+	ctx.Request.Header.Set(http.HeaderXForwardedFor, "198.51.100.7")
+	ctx.Request.Header.Set(http.HeaderOrigin, "https://app.example")
+	ctx.SetRemoteAddr(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+
+	a.App.Handler(ctx)
+
+	qt.Check(t, qt.Equals(ctx.Response.StatusCode(), fasthttp.StatusNoContent))
 }
