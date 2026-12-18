@@ -37,6 +37,41 @@ func TestRequestBasic(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 }
 
+func TestRequestTraceContext(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/traced", func(ctx *Context) {
+		qt.Check(t, qt.Equals(ctx.TraceID(), ""))
+		qt.Check(t, qt.Equals(ctx.SpanID(), ""))
+
+		ctx.SetTraceContext("4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7")
+
+		qt.Check(t, qt.Equals(ctx.TraceID(), "4bf92f3577b34da6a3ce929d0e0e4736"))
+		qt.Check(t, qt.Equals(ctx.SpanID(), "00f067aa0ba902b7"))
+
+		ctx.StatusCode(http.StatusOK)
+	})
+
+	a.Get("/untraced", func(ctx *Context) {
+		// A reused Context does not keep the previous request's trace.
+		qt.Check(t, qt.Equals(ctx.TraceID(), ""))
+		qt.Check(t, qt.Equals(ctx.SpanID(), ""))
+
+		ctx.StatusCode(http.StatusOK)
+	})
+
+	c := a.TestClient()
+
+	for _, path := range []string{"/traced", "/untraced", "/traced", "/untraced"} {
+		resp, err := c.Get(path)
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.Equals(resp.StatusCode(), http.StatusOK))
+		fasthttp.ReleaseResponse(resp)
+	}
+}
+
 func TestRequestInfo(t *testing.T) {
 	a := NewTestApp()
 	a.Start(t)

@@ -72,6 +72,8 @@ type Context struct {
 	routerPath   string      // HTTP path as registered in the router
 	requestID    ulid.ULID   // Request ID
 	requestIDStr string      // Cached string form of the request ID
+	traceID      string      // Trace ID of the request's span, set by tracing middleware
+	spanID       string      // Span ID of the request's span, set by tracing middleware
 
 	// Core data
 	app  *App
@@ -287,6 +289,8 @@ func (c *Context) reset() {
 	c.logger = nil
 	c.requestID = nilRequestID
 	c.requestIDStr = ""
+	c.traceID = ""
+	c.spanID = ""
 	c.alwaysHeaders = c.alwaysHeaders[:0]
 }
 
@@ -337,6 +341,22 @@ func (c *Context) ID() string {
 	}
 
 	return c.requestIDStr
+}
+
+// SetTraceContext records the trace and span IDs of the request's span, for tracing middleware.
+func (c *Context) SetTraceContext(traceID, spanID string) {
+	c.traceID = traceID
+	c.spanID = spanID
+}
+
+// TraceID returns the trace ID of the request's span.
+func (c *Context) TraceID() string {
+	return c.traceID
+}
+
+// SpanID returns the span ID of the request's span.
+func (c *Context) SpanID() string {
+	return c.spanID
 }
 
 // SetRemoteAddr replaces the request's remote address while IsTrustedProxy keeps judging the
