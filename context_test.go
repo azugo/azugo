@@ -592,3 +592,296 @@ func TestWrappedChildStoppedInHandler(t *testing.T) {
 		fasthttp.ReleaseResponse(resp)
 	}
 }
+
+// A goroutine that keeps the Context past the handler reads nil or a value, never crashes.
+func TestContextReadWhileReleased(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	const requests = 100
+
+	done := make(chan struct{}, requests)
+
+	app.Get("/test", func(ctx *Context) {
+		ctx.SetContext(context.WithValue(ctx.Context(), wrappedKey{}, 1))
+
+		go func() {
+			for range 200 {
+				_ = ctx.Value(wrappedKey{})
+				_, _ = ctx.Deadline()
+			}
+
+			done <- struct{}{}
+		}()
+	})
+
+	client := app.TestClient()
+	for range requests {
+		resp, err := client.Get("/test")
+		qt.Assert(t, qt.IsNil(err))
+		fasthttp.ReleaseResponse(resp)
+	}
+
+	for range requests {
+		<-done
+	}
+}
+
+func TestContextUnpooled(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	var kept context.Context
+
+	var child context.Context
+
+	seen := 0
+	done := make(chan struct{}, 1)
+
+	app.Get("/first", func(ctx *Context) {
+		ctx.SetUserValue("who", "first")
+
+		kept = ctx.Unpooled()
+		qt.Check(t, qt.Equals(kept.Value("who"), any("first")))
+		qt.Check(t, qt.Equals(RequestContext(kept), ctx))
+		qt.Check(t, qt.IsNil(kept.Err()))
+
+		child = context.WithoutCancel(context.WithValue(kept, wrappedKey{}, 1))
+
+		go func() {
+			for range 2000 {
+				_ = child.Value("who")
+				_, _ = kept.Deadline()
+			}
+
+			done <- struct{}{}
+		}()
+	})
+	app.Get("/later", func(ctx *Context) {
+		ctx.SetUserValue("who", "later")
+
+		if kept.Value("who") != nil || child.Value("who") != nil {
+			seen++
+		}
+	})
+
+	client := app.TestClient()
+
+	resp, err := client.Get("/first")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+
+	select {
+	case <-kept.Done():
+	case <-time.After(time.Second):
+		t.Fatal("unpooled context not canceled at request end")
+	}
+
+	qt.Check(t, qt.ErrorIs(kept.Err(), context.Canceled))
+	qt.Check(t, qt.IsNil(RequestContext(kept)))
+
+	for range 50 {
+		resp, err := client.Get("/later")
+		qt.Assert(t, qt.IsNil(err))
+		fasthttp.ReleaseResponse(resp)
+	}
+
+	<-done
+
+	qt.Check(t, qt.Equals(seen, 0))
+	qt.Check(t, qt.Equals(child.Value(wrappedKey{}), any(1)))
+}
+
+func TestContextUnpooledChildNoWatcherGoroutine(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	app.Get("/test", func(ctx *Context) {
+		before := runtime.NumGoroutine()
+
+		child, cancel := context.WithTimeout(ctx.Unpooled(), time.Minute)
+		defer cancel()
+
+		qt.Check(t, qt.Equals(runtime.NumGoroutine(), before))
+		qt.Check(t, qt.IsNil(child.Err()))
+	})
+
+	resp, err := app.TestClient().Get("/test")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+}
+
+// Unpooled does not cancel out a held done channel.
+func TestContextUnpooledWithHeldDoneRetiresContext(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+	done := c.Done()
+	u := c.Unpooled()
+
+	qt.Check(t, qt.IsFalse(app.endCtxLifecycle(c)))
+
+	<-done
+	<-u.Done()
+
+	qt.Check(t, qt.ErrorIs(c.Err(), context.Canceled))
+}
+
+func TestContextUnpooledKeepsContextReusable(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+	u := c.Unpooled()
+
+	qt.Check(t, qt.IsTrue(app.endCtxLifecycle(c)))
+	qt.Check(t, qt.ErrorIs(u.Err(), context.Canceled))
+	qt.Check(t, qt.IsNil(RequestContext(u)))
+	qt.Check(t, qt.IsNil(c.unpooled))
+}
+
+// A canceled request keeps answering through Unpooled until it is released.
+func TestContextUnpooledKeepsValuesAfterCancel(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	app.Get("/test", func(ctx *Context) {
+		ctx.SetUserValue("who", "first")
+
+		before := ctx.Unpooled()
+
+		parent, cancel := context.WithCancel(ctx.Context())
+		ctx.SetContext(parent)
+		cancel()
+
+		select {
+		case <-before.Done():
+		case <-time.After(time.Second):
+			t.Error("unpooled context not canceled with the request context")
+		}
+
+		after := ctx.Unpooled()
+
+		qt.Check(t, qt.ErrorIs(after.Err(), context.Canceled))
+		qt.Check(t, qt.Equals(before.Value("who"), any("first")))
+		qt.Check(t, qt.Equals(after.Value("who"), any("first")))
+		qt.Check(t, qt.Equals(RequestContext(before), ctx))
+	})
+
+	resp, err := app.TestClient().Get("/test")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+}
+
+func TestSetContextDerivedFromContextPanics(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	app.Get("/test", func(ctx *Context) {
+		qt.Check(t, qt.PanicMatches(func() {
+			ctx.SetContext(context.WithValue(ctx, wrappedKey{}, 1))
+		}, "azugo: SetContext .*"))
+		qt.Check(t, qt.PanicMatches(func() {
+			ctx.SetContext(context.WithValue(ctx.Unpooled(), wrappedKey{}, 1))
+		}, "azugo: SetContext .*"))
+		qt.Check(t, qt.IsNil(ctx.Value(wrappedKey{})))
+	})
+
+	resp, err := app.TestClient().Get("/test")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+}
+
+func TestContextUnpooledReportsDeadlineExceeded(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+	defer app.Stop()
+
+	app.Get("/test", func(ctx *Context) {
+		parent, cancel := context.WithTimeout(ctx.Context(), time.Millisecond)
+		defer cancel()
+
+		ctx.SetContext(parent)
+
+		u := ctx.Unpooled()
+		qt.Check(t, qt.Equals(ctx.Unpooled(), u))
+
+		child, stop := context.WithCancel(u)
+		defer stop()
+
+		select {
+		case <-child.Done():
+		case <-time.After(time.Second):
+			t.Error("unpooled child not canceled at the request deadline")
+		}
+
+		qt.Check(t, qt.ErrorIs(u.Err(), context.DeadlineExceeded))
+		qt.Check(t, qt.ErrorIs(child.Err(), context.DeadlineExceeded))
+		qt.Check(t, qt.ErrorIs(ctx.Unpooled().Err(), context.DeadlineExceeded))
+	})
+
+	resp, err := app.TestClient().Get("/test")
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+}
+
+// Unpooled on a released Context returns a dead context.
+func TestContextUnpooledAfterRelease(t *testing.T) {
+	app := NewTestApp()
+	rc := benchRequestCtx("GET", "/test")
+
+	c := app.acquireCtx(app.defaultMux, "/test", rc)
+	app.releaseCtx(c)
+
+	u := c.Unpooled()
+
+	qt.Check(t, qt.ErrorIs(u.Err(), context.Canceled))
+	qt.Check(t, qt.IsNil(RequestContext(u)))
+	qt.Check(t, qt.IsNil(c.unpooled))
+}
+
+func TestContextUnpooledCanceledOnShutdown(t *testing.T) {
+	app := NewTestApp()
+
+	app.Start(t)
+
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+
+	app.Get("/test", func(ctx *Context) {
+		u := ctx.Unpooled()
+
+		close(entered)
+
+		select {
+		case <-u.Done():
+			result <- u.Err()
+		case <-time.After(3 * time.Second):
+			result <- nil
+		}
+	})
+
+	go func() {
+		resp, err := app.TestClient().Get("/test")
+		if err == nil {
+			fasthttp.ReleaseResponse(resp)
+		}
+	}()
+
+	<-entered
+	app.Stop()
+
+	qt.Check(t, qt.ErrorIs(<-result, context.Canceled))
+}

@@ -2,6 +2,7 @@ package azugo
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -15,21 +16,28 @@ var requestContextKey requestContextKeyType
 // SetContext installs the effective request context.
 //
 // ctx MUST be derived from c.Context() (the underlying request context),
-// for example using context.WithValue(c.Context(), key, value).
+// for example using context.WithValue(c.Context(), key, value). SetContext
+// panics if ctx is derived from c itself or from c.Unpooled().
 //
 // Passing a nil ctx resets the effective context back to the base request
 // context.
 func (c *Context) SetContext(ctx context.Context) {
+	if ctx != nil && ctx.Value(requestContextKey) == c {
+		panic("azugo: SetContext context must not be derived from the Context it is installed in")
+	}
+
 	if c.reqCtxStop != nil {
 		c.reqCtxStop()
 		c.reqCtxStop = nil
 	}
 
-	c.reqCtx = ctx
-
 	if ctx == nil {
+		c.reqCtx.Store(nil) //nolint:contextcheck
+
 		return
 	}
+
+	c.reqCtx.Store(&ctx)
 
 	// Bridge cancellation of the installed context to the request lifecycle
 	if d := ctx.Done(); d != nil && (c.context == nil || d != c.context.Done()) {
@@ -44,29 +52,30 @@ func (c *Context) SetContext(ctx context.Context) {
 	}
 }
 
-func (c *Context) effectiveContext() context.Context {
-	if c.reqCtx != nil {
-		return c.reqCtx
-	}
-
-	if c.app.ctxExt != nil {
-		if ce := c.app.ctxExt.Context(c); ce != nil && ce != c {
-			return ce
-		}
-	}
-
-	return c.context
-}
-
 // Deadline returns the time when work done on behalf of this context
 // should be canceled. Deadline returns ok==false when no deadline is
 // set. Successive calls to Deadline return the same results.
 func (c *Context) Deadline() (time.Time, bool) {
-	if c == nil || c.ended.Load() || c.context == nil {
+	if c == nil || c.ended.Load() {
 		return time.Time{}, false
 	}
 
-	return c.effectiveContext().Deadline()
+	base := c.base.Load()
+	if base == nil {
+		return time.Time{}, false
+	}
+
+	if rc := c.reqCtx.Load(); rc != nil {
+		return (*rc).Deadline()
+	}
+
+	if c.app.ctxExt != nil {
+		if ce := c.app.ctxExt.Context(c); ce != nil && ce != c {
+			return ce.Deadline()
+		}
+	}
+
+	return base.Deadline()
 }
 
 // Done returns a channel that is closed when the request completes, the
@@ -184,7 +193,9 @@ func (c *Context) cancel(gen uint64, err error) {
 	funcs := c.afterFuncs
 	c.afterFuncs = nil
 
-	if funcs == nil {
+	unpooled := c.unpooled
+
+	if funcs == nil && unpooled == nil {
 		c.cancelMu.Unlock()
 
 		return
@@ -196,6 +207,10 @@ func (c *Context) cancel(gen uint64, err error) {
 
 	for f := range funcs {
 		(*f)()
+	}
+
+	if unpooled != nil {
+		unpooled.cancel(err)
 	}
 
 	c.donePendingCancel()
@@ -275,7 +290,12 @@ func (c *Context) markLive() {
 //		return u, ok
 //	}
 func (c *Context) Value(key any) any {
-	if c == nil || c.ended.Load() || c.context == nil {
+	if c == nil || c.ended.Load() {
+		return nil
+	}
+
+	base := c.base.Load()
+	if base == nil {
 		return nil
 	}
 
@@ -283,8 +303,8 @@ func (c *Context) Value(key any) any {
 		return c
 	}
 
-	if c.reqCtx != nil {
-		return c.reqCtx.Value(key)
+	if rc := c.reqCtx.Load(); rc != nil {
+		return (*rc).Value(key)
 	}
 
 	if c.app.ctxExt != nil {
@@ -295,7 +315,80 @@ func (c *Context) Value(key any) any {
 		}
 	}
 
-	return c.context.Value(key)
+	return base.Value(key)
+}
+
+// unpooledContext answers for its request while it runs and never for a later one.
+type unpooledContext struct {
+	context.Context
+
+	cancel context.CancelCauseFunc
+
+	mu sync.RWMutex
+	c  *Context
+}
+
+func (u *unpooledContext) Deadline() (time.Time, bool) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	return u.c.Deadline()
+}
+
+// Err returns the error the request was canceled with.
+func (u *unpooledContext) Err() error {
+	return context.Cause(u.Context)
+}
+
+// AfterFunc makes stdlib children take their error from Err.
+func (u *unpooledContext) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(u.Context, f)
+}
+
+func (u *unpooledContext) Value(key any) any {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+
+	return u.c.Value(key)
+}
+
+// Unpooled returns a context for code that may keep it after the handler returns, such as
+// net/http clients. It carries the request values until the request ends and is canceled with it.
+func (c *Context) Unpooled() context.Context {
+	c.cancelMu.Lock()
+
+	u := c.unpooled
+	if u != nil {
+		c.cancelMu.Unlock()
+
+		return u
+	}
+
+	base, cancel := context.WithCancelCause(context.Background())
+	u = &unpooledContext{Context: base, cancel: cancel}
+
+	if c.ended.Load() || c.base.Load() == nil {
+		c.cancelMu.Unlock()
+
+		cancel(context.Canceled)
+
+		return u
+	}
+
+	c.touched.Store(true)
+
+	u.c = c
+	c.unpooled = u
+
+	if c.ctxErr != nil {
+		cancel(c.ctxErr)
+	}
+
+	c.cancelMu.Unlock()
+
+	c.markLive()
+
+	return u
 }
 
 // Contexter is an interface that checks if type has a request context.

@@ -33,16 +33,19 @@ var (
 )
 
 // Context holds the state and helpers for a single HTTP request; it and contexts derived from it
-// must not be used after the handler returns, except to wait on Done and read Err.
+// must not be used after the handler returns, except to wait on Done and read Err. Use Unpooled
+// for code that may keep its context longer.
 type Context struct {
 	noCopy noCopy
 
 	// Base fastHTTP request context
 	context *fasthttp.RequestCtx
+	// base mirrors context for Value and Deadline, which may run on other goroutines.
+	base atomic.Pointer[fasthttp.RequestCtx]
 	// peerAddr is the connection's remote address kept by SetRemoteAddr.
 	peerAddr net.Addr
 	// reqCtx is the effective request context installed via SetContext.
-	reqCtx context.Context
+	reqCtx atomic.Pointer[context.Context]
 	// reqCtxStop detaches the cancellation bridge installed by SetContext.
 	reqCtxStop func() bool
 
@@ -52,11 +55,13 @@ type Context struct {
 
 	// Request lifecycle state, canceled by releaseCtx so that everything
 	// derived from this Context ends with the request
-	cancelMu       sync.Mutex
-	cancelIdle     *sync.Cond
-	doneCh         atomic.Pointer[chan struct{}]
-	ctxErr         error
-	afterFuncs     map[*func()]struct{}
+	cancelMu   sync.Mutex
+	cancelIdle *sync.Cond
+	doneCh     atomic.Pointer[chan struct{}]
+	ctxErr     error
+	afterFuncs map[*func()]struct{}
+	// unpooled is the context handed out by Unpooled, detached at release
+	unpooled       *unpooledContext
 	gen            uint64
 	pendingCancels int
 	live           bool
@@ -156,6 +161,7 @@ func (a *App) acquireCtx(m *mux, path string, c *fasthttp.RequestCtx) *Context {
 
 	// Attach base fastHTTP request context
 	ctx.context = c
+	ctx.base.Store(c)
 
 	// Attach mux to request context
 	ctx.mux = m
@@ -198,6 +204,9 @@ func (a *App) endCtxLifecycle(ctx *Context) bool {
 	funcs := ctx.afterFuncs
 	ctx.afterFuncs = nil
 
+	unpooled := ctx.unpooled
+	ctx.unpooled = nil
+
 	ctx.ended.Store(true)
 
 	if ctx.ctxErr == nil {
@@ -218,6 +227,14 @@ func (a *App) endCtxLifecycle(ctx *Context) bool {
 
 	for f := range funcs {
 		(*f)()
+	}
+
+	if unpooled != nil {
+		unpooled.mu.Lock()
+		unpooled.c = nil
+		unpooled.mu.Unlock()
+
+		unpooled.cancel(context.Canceled)
 	}
 
 	// Wait out concurrently canceling goroutines
@@ -281,8 +298,13 @@ func (c *Context) reset() {
 	c.Flash.reset()
 	c.user = nil
 	c.context = nil
+	c.base.Store(nil)
 	c.peerAddr = nil
-	c.reqCtx = nil
+
+	if c.reqCtx.Load() != nil {
+		c.reqCtx.Store(nil)
+	}
+
 	c.mux = nil
 	c.loggerFields = c.loggerFields[:0]
 	c.loggerCore = nil
