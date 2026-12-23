@@ -25,8 +25,10 @@ type proxyUpstream struct {
 
 // Proxy is the proxy handler.
 type Proxy struct {
-	client        *fasthttp.Client
-	options       *proxyOptions
+	client  *fasthttp.Client
+	options *proxyOptions
+	// streamBodyIf streams the upstream responses that are not rewritten.
+	streamBodyIf  func(header *fasthttp.ResponseHeader) bool
 	upstreamIndex uint
 }
 
@@ -114,6 +116,7 @@ func (m *mux) newUpstreamProxy(basePath string, options ...ProxyOption) *Proxy {
 	return &Proxy{
 		client: &fasthttp.Client{
 			NoDefaultUserAgentHeader: true,
+			StreamResponseBody:       true,
 			DisablePathNormalizing:   true,
 			TLSConfig: &tls.Config{
 				//nolint:gosec
@@ -122,7 +125,8 @@ func (m *mux) newUpstreamProxy(basePath string, options ...ProxyOption) *Proxy {
 			ReadBufferSize:  m.app.ServerOptions.ResponseWriteBufferSize,
 			WriteBufferSize: m.app.ServerOptions.RequestReadBufferSize,
 		},
-		options: opt,
+		options:      opt,
+		streamBodyIf: opt.BodyRewriter.Passthrough,
 	}
 }
 
@@ -192,6 +196,8 @@ func (p *Proxy) Handler(ctx *Context) {
 	}
 
 	proxy.StripHeaders(&req.Header)
+
+	resp.StreamBodyIf = p.streamBodyIf
 
 	ctx.captureAlwaysHeaders()
 

@@ -118,24 +118,26 @@ func (r *BodyRewriter) Enabled() bool {
 	return len(r.replaceRules) > 0 || r.RewriteBaseURL
 }
 
-// RewriteResponse rewrites response body.
-func (r *BodyRewriter) RewriteResponse(baseURL, upstream []byte, resp *fasthttp.Response) {
+// Passthrough checks if a response with the given header is left as it is.
+func (r *BodyRewriter) Passthrough(header *fasthttp.ResponseHeader) bool {
 	if !r.Enabled() {
-		return
+		return true
 	}
 
-	ct := resp.Header.ContentType()
-	isRewritable := false
+	ct := header.ContentType()
 
 	for _, ctb := range r.contentTypes {
 		if len(ct) >= len(ctb) && bytes.EqualFold(ct[:len(ctb)], ctb) {
-			isRewritable = true
-
-			break
+			return false
 		}
 	}
 
-	if !isRewritable {
+	return true
+}
+
+// RewriteResponse rewrites response body.
+func (r *BodyRewriter) RewriteResponse(baseURL, upstream []byte, resp *fasthttp.Response) {
+	if resp.IsBodyStream() || r.Passthrough(&resp.Header) {
 		return
 	}
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-quicktest/qt"
 	"github.com/valyala/fasthttp"
@@ -239,4 +240,58 @@ func TestProxyKeepsHeadersSetBeforeIt(t *testing.T) {
 	qt.Check(t, qt.Equals(string(resp.Body()), "ok"))
 	qt.Check(t, qt.Equals(string(resp.Header.Peek("Access-Control-Allow-Origin")), "https://a.example"))
 	qt.Check(t, qt.Equals(string(resp.Header.Peek("Vary")), "Accept-Encoding, Origin"))
+}
+
+func TestProxyStreamsResponsesItDoesNotRewrite(t *testing.T) {
+	received := make(chan struct{})
+	upstream := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		if r.URL.Path == "/page" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprintf(w, "<a href=\"http://%s/x\">", r.Host)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("first"))
+		w.(nethttp.Flusher).Flush()
+
+		select {
+		case <-received:
+			_, _ = w.Write([]byte("second"))
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	qt.Assert(t, qt.IsNil(err))
+
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+	a.Proxy("/proxy", ProxyUpstream(target))
+
+	conn, err := a.ln.Dial()
+	qt.Assert(t, qt.IsNil(err))
+	defer conn.Close()
+	_, err = fmt.Fprint(conn, "GET /proxy/file HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+	qt.Assert(t, qt.IsNil(err))
+	resp, err := nethttp.ReadResponse(bufio.NewReader(conn), nil)
+	qt.Assert(t, qt.IsNil(err))
+	defer resp.Body.Close()
+
+	first := make([]byte, 5)
+	_, err = io.ReadFull(resp.Body, first)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(first), "first"))
+	close(received)
+
+	rest, err := io.ReadAll(resp.Body)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(rest), "second"))
+
+	page, err := a.TestClient().Get("/proxy/page")
+	qt.Assert(t, qt.IsNil(err))
+	defer fasthttp.ReleaseResponse(page)
+	qt.Check(t, qt.Equals(string(page.Body()), `<a href="http://test/proxy/x">`))
 }
