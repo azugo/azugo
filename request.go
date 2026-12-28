@@ -50,8 +50,10 @@ type Context struct {
 	reqCtxStop func() bool
 
 	// bodyLimit overrides the maximum request body size when positive.
-	bodyLimit  int
-	bodyReader *limitedBody
+	bodyLimit int
+	// formFieldLimit overrides the maximum number of URL-encoded form fields when positive.
+	formFieldLimit int
+	bodyReader     *limitedBody
 
 	// Request lifecycle state, canceled by releaseCtx so that everything
 	// derived from this Context ends with the request
@@ -294,6 +296,7 @@ func (c *Context) reset() {
 	c.Form.once = sync.Once{}
 	c.Form.err = nil
 	c.bodyLimit = 0
+	c.formFieldLimit = 0
 	c.bodyReader = nil
 	c.Flash.reset()
 	c.user = nil
@@ -804,6 +807,11 @@ func acceptQuality(accept, contentType string, anyType bool) float64 {
 // to avoid buffering the whole body in memory.
 func (c *Context) SetMaxBodySize(n int) {
 	c.bodyLimit = n
+}
+
+// SetMaxFormFields overrides the maximum number of URL-encoded form fields for the current request.
+func (c *Context) SetMaxFormFields(n int) {
+	c.formFieldLimit = n
 }
 
 // maxBodySize returns the effective maximum request body size.

@@ -36,6 +36,7 @@ Opinionated GoLang web framework for microservices based on FastHTTP.
 * `SERVER_WRITE_TIMEOUT` - Maximum duration for writing the response (defaults to `10s`).
 * `SERVER_IDLE_TIMEOUT` - Maximum duration to wait for the next request on a keep-alive connection (defaults to `75s`).
 * `SERVER_MAX_REQUEST_BODY_SIZE` - Maximum request body size in bytes (defaults to `4194304` (4MB)).
+* `SERVER_MAX_FORM_FIELDS` - Maximum number of fields in a URL-encoded form body (defaults to `1000`).
 * `SERVER_SHUTDOWN_TIMEOUT` - Maximum duration to wait for active connections to finish on graceful shutdown (defaults to `30s`).
 * `BASE_PATH` - Base path for the app if deployed in a subdirectory.
 * `ACCESS_LOG_ENABLED` - Enable access logs (defaults to `true`).

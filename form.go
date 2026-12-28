@@ -50,11 +50,28 @@ func (f *FormCtx) values() formKeyValuer {
 			return
 		}
 
-		if _, f.err = f.ctx.readBody(); f.err != nil {
+		body, err := f.ctx.readBody()
+		if err != nil {
+			f.err = err
+
 			return
 		}
 
 		if isURLEncoded {
+			limit := 1000
+			if f.ctx.formFieldLimit > 0 {
+				limit = f.ctx.formFieldLimit
+			} else if conf := f.ctx.app.Config(); conf != nil && conf.Server != nil && conf.Server.MaxFormFields > 0 {
+				limit = conf.Server.MaxFormFields
+			}
+
+			// Each field costs far more memory than its bytes in the body.
+			if bytes.Count(body, []byte{'&'}) >= limit {
+				f.err = RequestEntityTooLargeError{}
+
+				return
+			}
+
 			f.form = &postArgs{args: req.PostArgs()}
 		} else if form, err := req.MultipartFormWithLimit(f.ctx.maxBodySize()); err == nil {
 			f.form = &multiPartArgs{args: form}

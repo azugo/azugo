@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"mime/multipart"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -359,4 +360,86 @@ func TestMultiPartFormValidParams(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 
 	qt.Check(t, qt.Equals(resp.StatusCode(), http.StatusOK), qt.Commentf("wrong response status code"))
+}
+
+func TestFormFieldLimit(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Config().Server.MaxFormFields = 5
+
+	handler := func(ctx *Context) {
+		if ctx.Path() == "/raised" {
+			ctx.SetMaxFormFields(8)
+		}
+
+		value, err := ctx.Form.String("f0")
+		if err != nil {
+			ctx.Error(err)
+
+			return
+		}
+
+		ctx.Text(value)
+	}
+	a.Post("/form", handler)
+	a.Post("/raised", handler)
+
+	c := a.TestClient()
+
+	for _, tt := range []struct {
+		name   string
+		path   string
+		fields int
+		status int
+	}{
+		{"at-configured-limit", "/form", 5, http.StatusOK},
+		{"over-configured-limit", "/form", 6, http.StatusRequestEntityTooLarge},
+		{"at-request-limit", "/raised", 8, http.StatusOK},
+		{"over-request-limit", "/raised", 9, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := make([]string, tt.fields)
+			for i := range fields {
+				fields[i] = "f" + strconv.Itoa(i) + "=v"
+			}
+
+			resp, err := c.Post(tt.path, []byte(strings.Join(fields, "&")),
+				c.WithHeader(http.HeaderContentType, http.ContentTypeFormURLEncoded))
+			qt.Assert(t, qt.IsNil(err))
+			defer fasthttp.ReleaseResponse(resp)
+
+			qt.Check(t, qt.Equals(resp.StatusCode(), tt.status))
+		})
+	}
+}
+
+func TestFormFieldLimitDefault(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Post("/form", func(ctx *Context) {
+		if _, err := ctx.Form.String("f"); err != nil {
+			ctx.Error(err)
+
+			return
+		}
+
+		ctx.StatusCode(http.StatusNoContent)
+	})
+
+	c := a.TestClient()
+
+	for fields, status := range map[int]int{
+		1000: http.StatusNoContent,
+		1001: http.StatusRequestEntityTooLarge,
+	} {
+		resp, err := c.Post("/form", []byte(strings.TrimSuffix(strings.Repeat("f=v&", fields), "&")),
+			c.WithHeader(http.HeaderContentType, http.ContentTypeFormURLEncoded))
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.Equals(resp.StatusCode(), status), qt.Commentf("%d fields", fields))
+		fasthttp.ReleaseResponse(resp)
+	}
 }

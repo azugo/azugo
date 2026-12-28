@@ -123,6 +123,8 @@ type Server struct {
 	IdleTimeout time.Duration `mapstructure:"idle_timeout" validate:"omitempty,min=0"`
 	// Maximum request body size.
 	MaxRequestBodySize int `mapstructure:"max_request_body_size" validate:"omitempty,min=0"`
+	// Maximum number of fields in a URL-encoded form body.
+	MaxFormFields int `mapstructure:"max_form_fields" validate:"omitempty,min=0"`
 	// Maximum duration to wait for active connections to finish on shutdown.
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout" validate:"omitempty,min=0"`
 }
@@ -143,6 +145,7 @@ func (s *Server) Bind(prefix string, v *viper.Viper) {
 	v.SetDefault(prefix+".write_timeout", 10*time.Second)
 	v.SetDefault(prefix+".idle_timeout", 75*time.Second)
 	v.SetDefault(prefix+".max_request_body_size", 4<<20)
+	v.SetDefault(prefix+".max_form_fields", 1000)
 	v.SetDefault(prefix+".shutdown_timeout", 30*time.Second)
 
 	_ = v.BindEnv(prefix+".path", "BASE_PATH")
@@ -150,6 +153,7 @@ func (s *Server) Bind(prefix string, v *viper.Viper) {
 	_ = v.BindEnv(prefix+".write_timeout", "SERVER_WRITE_TIMEOUT")
 	_ = v.BindEnv(prefix+".idle_timeout", "SERVER_IDLE_TIMEOUT")
 	_ = v.BindEnv(prefix+".max_request_body_size", "SERVER_MAX_REQUEST_BODY_SIZE")
+	_ = v.BindEnv(prefix+".max_form_fields", "SERVER_MAX_FORM_FIELDS")
 	_ = v.BindEnv(prefix+".shutdown_timeout", "SERVER_SHUTDOWN_TIMEOUT")
 
 	s.HTTP = config.Bind(s.HTTP, prefix+".http", v)
