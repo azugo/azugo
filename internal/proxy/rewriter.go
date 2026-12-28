@@ -10,6 +10,7 @@ import (
 
 var (
 	contentEncodingGzip    = []byte("gzip")
+	contentEncodingXGzip   = []byte("x-gzip")
 	contentEncodingDeflate = []byte("deflate")
 	contentEncodingBr      = []byte("br")
 	contentEncodingZstd    = []byte("zstd")
@@ -87,7 +88,7 @@ func setEncodedBody(resp *fasthttp.Response, body []byte) {
 	enc := resp.Header.ContentEncoding()
 
 	switch {
-	case bytes.EqualFold(enc, contentEncodingGzip):
+	case bytes.EqualFold(enc, contentEncodingGzip), bytes.EqualFold(enc, contentEncodingXGzip):
 		w.B = fasthttp.AppendGzipBytes(w.B[:0], body)
 	case bytes.EqualFold(enc, contentEncodingDeflate):
 		w.B = fasthttp.AppendDeflateBytes(w.B[:0], body)

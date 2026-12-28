@@ -16,6 +16,7 @@ func TestRewriteResponseDecodesEveryCoding(t *testing.T) {
 		"Identity": func(dst, src []byte) []byte { return append(dst, src...) },
 		"gzip":     fasthttp.AppendGzipBytes,
 		"GZIP":     fasthttp.AppendGzipBytes,
+		"x-gzip":   fasthttp.AppendGzipBytes,
 		"deflate":  fasthttp.AppendDeflateBytes,
 		"br":       fasthttp.AppendBrotliBytes,
 		"zstd":     fasthttp.AppendZstdBytes,
