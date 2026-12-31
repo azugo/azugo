@@ -730,6 +730,13 @@ func (c *Context) Paging() *paginator.Paginator {
 	return paginator.New(page*pageSize, pageSize, page)
 }
 
+// IsContentType reports whether the request body is of the media type contentType, ignoring parameters.
+func (c *Context) IsContentType(contentType string) bool {
+	ct, _, _ := strings.Cut(utils.B2S(c.Request().Header.ContentType()), ";")
+
+	return strings.EqualFold(strings.TrimSpace(ct), contentType)
+}
+
 // Accepts checks if provided content type is acceptable for client.
 func (c *Context) Accepts(contentType string) bool {
 	h := c.Header.Get(http.HeaderAccept)

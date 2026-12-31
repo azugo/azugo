@@ -409,6 +409,33 @@ func TestRequestPagingPageOverflow(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 }
 
+func TestRequestIsContentType(t *testing.T) {
+	for header, want := range map[string]bool{
+		"application/json":                  true,
+		"application/json; charset=utf-8":   true,
+		"Application/JSON ;charset=utf-8":   true,
+		"application/json-seq":              false,
+		"application/x-www-form-urlencoded": false,
+		"":                                  false,
+	} {
+		t.Run(header, func(t *testing.T) {
+			a := NewTestApp()
+			a.Post("/", func(ctx *Context) {
+				qt.Check(t, qt.Equals(ctx.IsContentType(http.ContentTypeJSON), want))
+			})
+			a.Start(t)
+			defer a.Stop()
+
+			c := a.TestClient()
+
+			resp, err := c.Post("/", []byte("{}"), c.WithHeader("Content-Type", header))
+			defer fasthttp.ReleaseResponse(resp)
+			qt.Assert(t, qt.IsNil(err))
+			qt.Check(t, qt.Equals(resp.StatusCode(), 200))
+		})
+	}
+}
+
 func TestRequestAccepts(t *testing.T) {
 	a := NewTestApp()
 	a.Start(t)

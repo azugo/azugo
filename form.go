@@ -42,11 +42,9 @@ func (f *FormCtx) values() formKeyValuer {
 		}
 
 		req := f.ctx.Request()
-		contentType, _, _ := strings.Cut(utils.B2S(req.Header.ContentType()), ";")
-		contentType = strings.TrimSpace(contentType)
 
-		isURLEncoded := strings.EqualFold(contentType, http.ContentTypeFormURLEncoded)
-		if !isURLEncoded && !strings.EqualFold(contentType, http.ContentTypeMultipartFormData) {
+		isURLEncoded := f.ctx.IsContentType(http.ContentTypeFormURLEncoded)
+		if !isURLEncoded && !f.ctx.IsContentType(http.ContentTypeMultipartFormData) {
 			return
 		}
 
