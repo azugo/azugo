@@ -69,3 +69,24 @@ func TestRouteNonexistingParams(t *testing.T) {
 
 	qt.Check(t, qt.Equals(resp.StatusCode(), http.StatusOK))
 }
+
+func TestRouteEscapedParams(t *testing.T) {
+	a := NewTestApp()
+	a.Start(t)
+	defer a.Stop()
+
+	a.Get("/user/{name}", func(ctx *Context) {
+		ctx.Text(ctx.Params.String("name"))
+	})
+
+	tc := a.TestClient()
+	tc.Client().DisablePathNormalizing = true
+
+	// Decoded once, and a badly encoded value stays as sent.
+	for path, want := range map[string]string{"https:%2F%2Fa.example": "https://a.example", "a%2540": "a%40", "100%": "100%", "a+b": "a+b"} {
+		resp, err := tc.Get("/user/" + path)
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.Equals(string(resp.Body()), want))
+		fasthttp.ReleaseResponse(resp)
+	}
+}

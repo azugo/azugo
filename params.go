@@ -1,6 +1,7 @@
 package azugo
 
 import (
+	"net/url"
 	"strconv"
 )
 
@@ -19,7 +20,8 @@ func (p *ParamsCtx) Has(key string) bool {
 	return p.ctx.context.Value(key) != nil
 }
 
-// String gets the first value associated with the given name in route params.
+// String gets the percent-decoded value of the given name in route params, or the value as sent when it
+// is not validly encoded. A decoded value may contain slashes.
 func (p *ParamsCtx) String(key string) string {
 	v := p.ctx.context.Value(key)
 	if v == nil {
@@ -29,6 +31,10 @@ func (p *ParamsCtx) String(key string) string {
 	s, ok := v.(string)
 	if !ok {
 		return ""
+	}
+
+	if d, err := url.PathUnescape(s); err == nil {
+		return d
 	}
 
 	return s

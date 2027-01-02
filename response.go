@@ -175,7 +175,12 @@ func (c *Context) NotFound() {
 	c.mux.HandleNotFound(c)
 }
 
-// SetPaging sets pagination headers and metadata on the response.
+// maxLinkHeader is the length above which the Link header is left out, as proxies and clients commonly
+// limit all response headers to 4 KB.
+const maxLinkHeader = 2048
+
+// SetPaging sets pagination headers and metadata on the response. The Link header is left out when the
+// request query makes it too long.
 func (c *Context) SetPaging(values map[string]string, paginator *paginator.Paginator) {
 	c.Header.Set(http.HeaderTotalCount, strconv.Itoa(paginator.Total()))
 	c.Header.AppendAccessControlExposeHeaders(http.HeaderTotalCount)
@@ -196,11 +201,19 @@ func (c *Context) SetPaging(values map[string]string, paginator *paginator.Pagin
 		return
 	}
 
+	// The links keep the request's filters; the page parameters are replaced.
+	query := make(url.Values)
+	for k, v := range c.Request().URI().QueryArgs().All() {
+		query.Add(string(k), string(v))
+	}
+
+	curl.RawQuery = query.Encode()
+
 	paginator.SetURL(curl)
 
-	links := paginator.Links()
-	if len(links) > 0 {
-		c.Header.Set(http.HeaderLink, strings.Join(links, ","))
+	links := strings.Join(paginator.Links(), ",")
+	if links != "" && len(links) <= maxLinkHeader {
+		c.Header.Set(http.HeaderLink, links)
 		c.Header.AppendAccessControlExposeHeaders(http.HeaderLink)
 	}
 }

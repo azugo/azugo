@@ -126,6 +126,24 @@ func TestResponsePaging(t *testing.T) {
 	qt.Check(t, qt.Equals(string(resp.Header.Peek(http.HeaderTotalCount)), "100"))
 	qt.Check(t, qt.Equals(string(resp.Header.Peek(http.HeaderLink)), `<http://test/user/test?page=2&per_page=20>; rel="next",<http://test/user/test?page=5&per_page=20>; rel="last"`))
 	qt.Check(t, qt.Equals(string(resp.Header.Peek(http.HeaderAccessControlExposeHeaders)), "X-Total-Count, Link"))
+
+	filtered, err := c.Get("/user/test?page=5&active=true&q=a%0D%0Ab")
+	defer fasthttp.ReleaseResponse(filtered)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(filtered.Header.Peek(http.HeaderLink)), `<http://test/user/test?active=true&page=1&per_page=20&q=a%0D%0Ab>; rel="first",<http://test/user/test?active=true&page=4&per_page=20&q=a%0D%0Ab>; rel="prev"`))
+
+	// A query Go cannot parse is kept as the handler read it.
+	odd, err := c.Get("/user/test?page=5&q=a;b&r=100%")
+	defer fasthttp.ReleaseResponse(odd)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.StringContains(string(odd.Header.Peek(http.HeaderLink)), "q=a%3Bb&r=100%25>; rel=\"prev\""))
+
+	// Links too long for a response header are left out.
+	long, err := c.Get("/user/test?page=3&ids=" + strings.Repeat("1,", 500))
+	defer fasthttp.ReleaseResponse(long)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.Equals(string(long.Header.Peek(http.HeaderTotalCount)), "100"))
+	qt.Check(t, qt.HasLen(long.Header.Peek(http.HeaderLink), 0))
 }
 
 func TestResponseRedirect(t *testing.T) {
