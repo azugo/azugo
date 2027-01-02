@@ -203,6 +203,7 @@ func (h *staticHandler) requestHandler(fpath, path string) RequestHandler {
 }
 
 // StaticEmbedded serves files from an embedded filesystem at the given path.
+// Dotfiles and the content of dot directories, such as .gitkeep, are not served, except .well-known.
 func (a *App) StaticEmbedded(path string, f *embed.FS, opts ...StaticOption) error {
 	h := &staticHandler{
 		fs:         f,
@@ -229,12 +230,15 @@ func (a *App) StaticEmbedded(path string, f *embed.FS, opts ...StaticOption) err
 			return err
 		}
 
-		fpath := base
-		if len(h.TrimPrefix) > 0 {
-			fpath += strings.TrimPrefix(file, h.TrimPrefix)
-		} else {
-			fpath += file
+		name := strings.TrimPrefix(file, h.TrimPrefix)
+
+		for segment := range strings.SplitSeq(name, "/") {
+			if strings.HasPrefix(segment, ".") && segment != ".well-known" {
+				return nil
+			}
 		}
+
+		fpath := base + name
 
 		h.extcache[fpath] = mime.TypeByExtension(filepath.Ext(fpath))
 
